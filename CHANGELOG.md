@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.2.0] - 2026-12-02
 
 ### Changed
 
@@ -71,6 +71,12 @@
   failure, and charging a guess for a failure was not ruled on.
 
 ### Fixed
+
+- **Metering reads usage from the Responses API `completed` event (#94).**
+- **No charge is recorded for a Grok video job that produced none (#96).**
+- **A provider call that has already returned is not run again during metering (#98).**
+- **Dependencies:** `sharp` is pinned to 0.35.4 for GHSA-rgj7-g3m4-5g8c (#90), and the `undici`, `sharp` and `ws` overrides move to patched versions (#131).
+- **CI:** the coverage job runs the real test suite (fc#2279, #121).
 
 - **README said AI Gateway request logging was off by default; it is on (#91).** `src/env.ts`
   defaults `collectLog` to true and only an explicit `"false"` disables it, as the repo's own
