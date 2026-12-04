@@ -12,6 +12,11 @@
   `STORE_REDEEM_ALLOW_SANDBOX_TRUST=true`). A payload that claims `Production` and does not verify is
   refused whatever flags are set. The `verified` response value `xcode` is gone; lab redemptions
   report `trust_decode`.
+- **Redeem accepts a verified JWS only for the Production environment.** The decoded environment is
+  compared after trim and case-folding. A verified Sandbox purchase redeems only on workers with
+  `STORE_REDEEM_ACCEPT_VERIFIED_SANDBOX=true` (off in production). A verified JWS with any other
+  environment, or none, is not accepted on the verified path. Field-only redeem refuses an
+  environment of Production even when `STORE_REDEEM_TRUST_DECODE` is set.
 - **Redeem is rate limited per account:** 10 requests per minute, answered with `429 rate_limited`
   and `retry-after`.
 

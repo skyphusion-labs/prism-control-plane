@@ -39,6 +39,14 @@ function allowSandboxTrust(env: { STORE_REDEEM_ALLOW_SANDBOX_TRUST?: string }): 
   return (env.STORE_REDEEM_ALLOW_SANDBOX_TRUST ?? "").trim().toLowerCase() === "true";
 }
 
+/**
+ * A signature-verified Sandbox (TestFlight) purchase redeems only on workers that set
+ * STORE_REDEEM_ACCEPT_VERIFIED_SANDBOX=true. Off in production.
+ */
+function acceptVerifiedSandbox(env: { STORE_REDEEM_ACCEPT_VERIFIED_SANDBOX?: string }): boolean {
+  return (env.STORE_REDEEM_ACCEPT_VERIFIED_SANDBOX ?? "").trim().toLowerCase() === "true";
+}
+
 export async function handleStoreRedeem(ctx: Ctx, request: Request): Promise<Response> {
   const authed = await requireCaller(ctx, request);
   if (!authed.ok) return authed.response;
@@ -86,20 +94,28 @@ export async function handleStoreRedeem(ctx: Ctx, request: Request): Promise<Res
     bundleId = decoded.bundleId;
     environment = decoded.environment;
 
-    // The only accepting branch in production is a JWS whose certificate chain terminates
-    // at the pinned Apple Root CA G3 (see src/apple-jws.ts). The environment field inside
-    // the payload is not covered by that check, so it never selects an accepting branch.
-    // Lab acceptance needs a deploy flag; the flag alone decides, and Production is refused
-    // even with a flag set.
+    // Production rule: a JWS redeems when its certificate chain terminates at the pinned
+    // Apple Root CA G3 (see src/apple-jws.ts) AND its decoded environment is Production
+    // (trimmed, case-folded). A verified Sandbox JWS redeems only with
+    // STORE_REDEEM_ACCEPT_VERIFIED_SANDBOX=true. Any other or missing environment is not
+    // accepted on the verified path. Lab acceptance needs its own deploy flag, and a
+    // payload that does not verify is never accepted as Production, whatever flags are set.
     const verdict = await verifyAppleTransactionJws(signed);
-    if (verdict.ok) {
+    const verifiedReason = verdict.ok ? "environment_not_accepted" : verdict.reason;
+    if (verdict.ok && isProductionStoreEnvironment(environment)) {
+      verified = "jws";
+    } else if (
+      verdict.ok &&
+      isSandboxStoreEnvironment(environment) &&
+      acceptVerifiedSandbox(ctx.env)
+    ) {
       verified = "jws";
     } else if (isProductionStoreEnvironment(environment)) {
       return errorResponse(
         ctx.requestId,
         "invalid_request",
         "Production signed_transaction did not verify against the pinned Apple root " +
-          `(${verdict.reason}). Production never accepts trust_decode.`,
+          `(${verifiedReason}). Production never accepts trust_decode.`,
       );
     } else if (isSandboxStoreEnvironment(environment) && allowSandboxTrust(ctx.env)) {
       verified = "trust_decode";
@@ -110,8 +126,9 @@ export async function handleStoreRedeem(ctx: Ctx, request: Request): Promise<Res
       return errorResponse(
         ctx.requestId,
         "invalid_request",
-        `signed_transaction did not verify against the pinned Apple root (${verdict.reason}). ` +
-          "Ensure the StoreKit JWS carries its full Apple chain. Lab workers may set " +
+        `signed_transaction was not accepted (${verifiedReason}). ` +
+          "A verified Production signature redeems. A verified Sandbox signature redeems when " +
+          "STORE_REDEEM_ACCEPT_VERIFIED_SANDBOX=true. Lab workers may set " +
           "STORE_REDEEM_TRUST_DECODE=true or STORE_REDEEM_ALLOW_SANDBOX_TRUST=true.",
       );
     }
@@ -143,10 +160,18 @@ export async function handleStoreRedeem(ctx: Ctx, request: Request): Promise<Res
         "Field-only redeem requires STORE_REDEEM_TRUST_DECODE=true (local/test only).",
       );
     }
+    const fieldEnvironment = typeof raw.environment === "string" ? raw.environment : "Xcode";
+    if (isProductionStoreEnvironment(fieldEnvironment)) {
+      return errorResponse(
+        ctx.requestId,
+        "invalid_request",
+        "Field-only redeem never applies to environment Production.",
+      );
+    }
     transactionId = tid;
     productId = pid;
     bundleId = APPLE_BUNDLE_ID;
-    environment = typeof raw.environment === "string" ? raw.environment : "Xcode";
+    environment = fieldEnvironment;
     verified = "trust_decode";
   }
 
