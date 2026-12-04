@@ -693,7 +693,8 @@ No auth. Returns a single-use server nonce.
 
 - 128 random bits, stored hashed, consumed with one conditional D1 update (the pattern of
   enrollment tokens and STT tickets). Life: 300 seconds.
-- Rate-limited per IP prefix (see "Limits and budget"). Never logged.
+- Rate-limited per IP prefix and by a global cap (`CHALLENGE_GLOBAL_PER_MINUTE`), because every call
+  writes a row (see "Limits and budget"). Never logged.
 - The `web` door does not use it. The playground calls signup from a server, with its own credential.
 
 ### `POST /v1/signup`
@@ -753,13 +754,17 @@ app can show text for:
 
 | `trial.reason` | Meaning |
 | --- | --- |
-| `trials_paused` | The operator stop switch is on. |
-| `budget_exhausted` | The daily trial budget for this door or in total is spent. |
-| `attestation_failed` | The proof was missing, malformed or did not verify. |
-| `attestation_unavailable` | The proof could not be checked now (verifier down or its quota spent). Retry later. |
-| `device_already_used` | This device or attested key already took a trial. |
-| `subject_already_used` | This identity already took a trial, including before a deletion. |
-| `app_version_too_old` | The app is below the minimum version for this door. |
+| `trials_paused` | Retryable. The operator stop switch is on. |
+| `budget_exhausted` | Retryable. The daily trial budget for this door or in total is spent. Tomorrow's budget may cover it. |
+| `attestation_failed` | Retryable. The proof was missing, malformed or did not verify. A later signup with a full proof may grant. |
+| `attestation_unavailable` | Retryable. The proof could not be checked now (verifier down or its quota spent). |
+| `app_version_too_old` | Retryable. The app is below the minimum version for this door. Update, then sign in again. |
+| `device_already_used` | **Final.** This device or attested key already took a trial. |
+| `subject_already_used` | **Final.** This identity already took a trial, including before a deletion. |
+
+"Retryable" has one meaning: the subject row records that no trial was granted, so a later signup
+with a full proof may still be granted one (see "Later grant"). "Final" means no later signup can.
+Per-subject limits (3 mints a day) bound how often a retry can be made.
 
 A client MUST treat an unknown `reason` as "no credit" and not as an error. A `granted: false`
 signup still succeeds and returns a usable key. The refusal is of credit, not of the account.
@@ -767,10 +772,26 @@ signup still succeeds and returns a usable key. The refusal is of credit, not of
 **Identity and repeat signup.** Accounts are keyed on `(provider, subject)`, never on email. The
 plane stores `HMAC(secret, provider || ":" || subject)` and not the subject (see "Data kept").
 A signup for a subject that already has an account returns `201` with `account.created: false` and
-a NEW key for the same account, with `trial.granted: false` and reason `subject_already_used`. It
-never grants a second trial and never returns an old key (only hashes of keys are stored). A repeat
-signup needs a valid ID token and a fresh nonce. It does not need attestation, because it grants
-nothing: the Sybil controls bind the trial, not a user getting back into their own account.
+a NEW key for the same account. It never returns an old key (only hashes of keys are stored) and
+never grants a second trial. A repeat signup needs a valid ID token and a fresh nonce. It needs no
+attestation to get the key, because the Sybil controls bind the trial, not a user getting back into
+their own account. Whether it can also grant a trial depends on the subject row:
+
+- Row says a trial was granted: `trial.granted: false`, reason `subject_already_used`. Final.
+- Row says no trial was granted: see "Later grant".
+
+The request MAY carry `"revoke_other_keys": true`. The user chooses it, for example after losing a
+device. All the account's other keys are then revoked, instead of only the least recently used one
+at the cap.
+
+#### Later grant
+
+A subject whose row records no trial (the first signup ended in a retryable reason) can get the trial
+on a later signup. The repeat path then runs the trial gates in full, in the order below, and the
+proof is required again. Nothing from the first attempt is trusted. The trial grant's
+`idempotency_key` is `trial:<subject hash>`, which `credit_grants` enforces as unique, so any number
+of retries yields at most one grant. A refusal reason is written back to the row, so the next
+attempt starts from the current state.
 
 **Idempotency.** The plane has no `Idempotency-Key` header on this route, and says why: a replay of
 the response would mean storing the key in plain text. The natural key is the subject.
@@ -834,13 +855,27 @@ The order is part of the contract, because cheap refusals must come before costl
 4. Consume the nonce. A used or unknown nonce ends here, before any call to Apple or Google.
 5. Verify the ID token (offline, against cached keys).
 6. Per-subject limit: at most 3 key mints per subject per day.
-7. Look up the subject hash. Known subject: mint a new key, no trial, done.
-8. Trial gates, cheapest first: stop switch, app version, daily budget claim, the device checks and
-   attestation, which are the only steps that call Apple or Google.
-9. Write the account, subject row, client and trial grant in one D1 batch.
+7. Look up the subject hash. A known subject whose row says a trial was granted: mint a new key, no
+   trial, done. A known subject whose row says no trial: mint a new key, then run step 8 ("Later
+   grant"). An unknown subject: run step 8.
+8. Trial gates, cheapest first. Nothing before 8e takes budget.
+   a. Stop switch (a read).
+   b. App version (a read).
+   c. Budget READ for the door and the total. No write. If the day is already spent, stop here with
+      `budget_exhausted`.
+   d. DeviceCheck READ, then the attestation checks. These are the only steps that call Apple or
+      Google. Any failure stops here with its reason.
+   e. The atomic budget CLAIM (a conditional write, per door and total). If it is refused because
+      another request spent the last of the budget, stop with `budget_exhausted`.
+   f. The DeviceCheck bit SET (iOS only), before the grant is written.
+   g. One D1 batch: the account and subject row (or the subject row update, for a later grant), the
+      client, and the trial grant.
+9. If step 8 stopped early, write the account (or keep it) with no grant, record the reason on the
+   subject row, and return `trial.granted: false`.
 
-A failure at step 8 does not stop the signup. It sets `trial.reason` and the batch in step 9 writes
-the account with no grant. Steps 1 to 7 failing means no account at all.
+A failure in step 8 does not stop the signup. Steps 1 to 7 failing means no account at all. The
+budget is claimed only by a request that already passed its proof, so signups with a valid
+identity and no valid proof can not spend the day's budget.
 
 ### Attestation
 
@@ -866,6 +901,8 @@ quota refusal yields `granted: false`. It never yields a grant.
   `device_already_used`. The plane sets bit 0 BEFORE the grant is written. If the grant then fails,
   the bit stays set and that device loses its trial. That is the safe direction, the same one as a
   burned enrollment token. The bits live at Apple, so the plane stores no device id.
+- The plane stores the attested App Attest public key and the last counter for each key id (hashed
+  id), because verifying an assertion needs both.
 - The DeviceCheck private key is a Worker secret. It is never in a file, a log or an issue.
 
 **Android: Play Integrity.** Per skyphusion-labs/prism-control-plane#146.
@@ -880,6 +917,9 @@ quota refusal yields `granted: false`. It never yields a grant.
   device, so one-trial-per-subject is the Android device control. The weakness, stated: a farmer
   with many Google accounts on one genuine phone gets one trial per account. The per-door budget
   and the Play Integrity device-recall option (a later addition) bound that. It is not closed here.
+- **Known limit on iOS too.** The DeviceCheck bit is read, then set, and the two are not atomic. Two
+  signups from one device at the same moment, with two identities, can both read bit 0 as unset.
+  The daily budget bounds the loss. It is not closed here.
 - **Quota.** The decode call spends Google's daily quota. The plane keeps its own daily decode
   counter with a ceiling set below the quota (`PLAY_DECODE_DAILY_CAP`). Over the ceiling the answer
   is `attestation_unavailable`, with no grant. Junk can not reach the decode call without first
@@ -891,10 +931,19 @@ only a genuine build can state it. Below the door's minimum (`SIGNUP_MIN_APP_VER
 in the verdict is checked as well.
 
 **Lab modes.** Xcode, simulator and debug builds can not pass production attestation. A lab worker
-accepts them through `SIGNUP_ATTEST_MODE=lab`, a deploy setting. Rules: no request field selects
-it; it is honoured only when `ENVIRONMENT` is not `production`; on a production deployment with it
-set, signup answers `503 signup_closed`, and `/health/deep` reports why. The flags that exist for
-store redeem (`STORE_REDEEM_TRUST_DECODE` and the others) follow the same rule.
+accepts them through `SIGNUP_ATTEST_MODE=lab`, a deploy setting. Rules:
+
+- No request field selects it.
+- It is honoured only when `ENVIRONMENT` equals the one exact value `lab`. Unset, empty, misspelled
+  or any other value, including `staging`, counts as production. The default is the closed
+  direction. The plane has no `ENVIRONMENT` variable today; skyphusion-labs/prism-control-plane#159
+  ("lab flags take effect only on a named lab environment") adds it.
+- On a deployment that counts as production, with the setting present, signup answers
+  `503 signup_closed`, and `/health/deep` reports why.
+- The flags that exist for store redeem (`STORE_REDEEM_TRUST_DECODE`,
+  `STORE_REDEEM_ALLOW_SANDBOX_TRUST`, `STORE_REDEEM_ACCEPT_VERIFIED_SANDBOX`) take effect only when
+  `ENVIRONMENT` equals `lab` as well. Today they are read with no such check, so this is a code
+  change to the store-redeem route, tracked in skyphusion-labs/prism-control-plane#159.
 
 **Turnstile (`web` door).** The playground verifies a Cloudflare Turnstile token on its server
 before it calls the plane, and creates no plane account until the check passes
@@ -911,7 +960,7 @@ in "Data kept". Config is by deploy setting, and every value has a safe default 
 
 | Control | Rule | Result |
 | --- | --- | --- |
-| Challenge flood | 20 per hour per IP prefix | `429 rate_limited` |
+| Challenge flood | 20 per hour per IP prefix, and `CHALLENGE_GLOBAL_PER_MINUTE` across all callers | `429 rate_limited` |
 | Signup flood | 5 per hour per IP prefix | `429 rate_limited` |
 | Global signup rate | `SIGNUP_GLOBAL_PER_MINUTE` across all callers | `429 rate_limited` |
 | Per subject | 3 key mints per day; one trial ever | extra mints `429`; trial `subject_already_used` |
@@ -926,10 +975,14 @@ in "Data kept". Config is by deploy setting, and every value has a safe default 
 - **Daily budget.** One atomic conditional write per claim: add the door amount to the day's
   counter only if the result stays at or under the cap, for the door row and the total row. A
   claim that cannot be written is a refusal, so a broken counter grants nothing. A batch that fails
-  after its claim leaves the claim spent. That burns a little budget and never grants extra.
+  after its claim leaves the claim spent. That burns a little budget and never grants extra. Only a
+  request that passed its full proof reaches the claim (see "Order of checks"). Between the claim and
+  the batch there is one external call on iOS (the DeviceCheck set), so claim, set and batch are
+  three writes in sequence, not one transaction.
 - **Stop switch.** An operator route (`POST /admin/signup/trial`, body `{ "enabled": false }`)
-  writes a flag in D1. It takes effect on the next request, with no deploy. Signup keeps working
-  and grants nothing, so a flood does not become an outage for paying users.
+  writes a flag in D1. It takes effect on the next request, with no deploy. If the flag can not be
+  read, no trial is granted. Signup keeps working and grants nothing, so a flood does not become an
+  outage for paying users.
 - The trial amounts are deploy settings (`TRIAL_CREDIT_MICRO_USD_IOS`, `_ANDROID`, `_WEB`). Unset
   is 0. The code holds no literal amount.
 - The signup funnel counters (skyphusion-labs/prism#259) count outcomes by day and door. They hold
@@ -961,9 +1014,16 @@ in "Data kept". Config is by deploy setting, and every value has a safe default 
   unexpired trial credit. These are additive fields.
 - Expiry is recorded, not deleted: a scheduled sweep writes the forfeited amount to a monotonic
   counter, so each money column can still be re-summed against its audit trail.
-- A trial account moves to the paid plan on its first purchased or operator credit grant, in the
-  same D1 batch as the grant. Which plan that is depends on the plan pricing decision (open
-  decision 2 above), which is deferred. Until it is set, an operator moves the account.
+- A trial account moves to a paid plan on its first purchased or operator credit grant, in the same
+  D1 batch as the grant. Which plan that is depends on the plan pricing decision (open decision 2
+  above), which is deferred. Until it is set, an operator moves the account.
+- **The plan a self-signup account moves to keeps in-flight cap 1 and admission holds.** The cap is
+  `plans.max_in_flight = 1` and the hold is a plan setting, so the paid plan a self-signup account
+  lands on carries both. Reason: without them the smallest purchase would take an account from a
+  bounded loss to the deployment cap with no hold. This is lifted for that plan only when BOTH
+  skyphusion-labs/prism-control-plane#139 and #149 (atomic holds on every door) have landed and
+  are deployed. Lifting is then a plan update by an operator, not a code change. Until then the
+  paid-plan experience for these accounts is one request at a time.
 
 **Admission holds the worst-case cost.** For every trial account, on every door (chat, image, speech,
 transcription, video, music, live voice):
@@ -980,8 +1040,11 @@ transcription, video, music, live voice):
   bound for a trial account is no longer "cap times one request". It is the amount by which the
   meter under-priced the worst case, which reconcile then corrects. This is stated as a bound the
   build issue must test.
-- The same hold is the recommended behavior for paid accounts. That change is out of scope here
-  and is the subject of skyphusion-labs/prism-control-plane#139 and #149.
+- The hold for accounts an operator placed on other plans is out of scope here. It is the subject of
+  skyphusion-labs/prism-control-plane#139 and #149.
+- For the trial plan, a chat image part given as a URL is refused, because bytes are not an upper
+  bound on the tokens it costs. An inline image is held at a fixed worst case per image
+  (`TRIAL_IMAGE_HOLD_MICRO_USD`).
 
 **Unmetered requests.** A trial account that records more than `UNMETERED_DAILY_CEILING`
 unmetered requests in a UTC day (recommended 5) is suspended (`suspended_at` set, with a reason).
@@ -996,7 +1059,7 @@ reports which one does not:
 2. Scheduled reconcile is live (`RECONCILE_CRON_LIVE=true`). Without it, an unmetered request is
    free service on every trial account (skyphusion-labs/prism-control-plane#148).
 3. The HMAC secret, the nonce store, and the verifier secrets for the door are present.
-4. `SIGNUP_ATTEST_MODE` is not `lab` on a production deployment.
+4. `SIGNUP_ATTEST_MODE` is not set on a deployment where `ENVIRONMENT` is not exactly `lab`.
 
 ### Keys
 
@@ -1020,6 +1083,9 @@ For the `web` door only.
 - Format `pcs_<id>_<secret>`. Only the SHA-256 of the secret is stored. The prefix differs from
   `pcp_`, so every other route refuses it as a malformed bearer.
 - Scope: `POST /v1/signup` with `provider: "playground"`, and `POST /v1/signup/close`. Nothing else.
+  Close works only on accounts whose subject is `(playground, <id>)`, so the credential can not
+  close an app account. Closes are limited per hour for the credential, because closing forfeits
+  credit.
   It can not call inference, it can not grant credit, and it is not the operator token (which can
   set prices and grant credit).
 - It carries its own per-hour limit and its own daily grant cap, and counts in the `web` door
@@ -1050,7 +1116,9 @@ binary is found and used by everyone.
 ### Deletion and data kept
 
 **Account deletion.** `DELETE /v1/me` (client key) closes the caller's account. It is needed
-because store rules require in-app deletion for an app that creates accounts. It:
+because store rules require in-app deletion for an app that creates accounts. On the mobile doors
+the body carries a fresh ID token and a fresh nonce, so a stolen key alone can not close an
+account and forfeit its credit. It:
 
 - revokes every key of the account;
 - sets `closed_at` on the account, and the account refuses all routes afterward;
@@ -1096,10 +1164,18 @@ signup grants nothing.
 3. **Do TestFlight and other Sandbox purchases grant credit?** Today a verified Sandbox purchase
    redeems only where `STORE_REDEEM_ACCEPT_VERIFIED_SANDBOX=true`, and production has it off.
    App Review buys in the Sandbox, so refusing it risks a review rejection ("purchase does not
-   deliver"). Granting full credit makes a free sandbox purchase free money. Recommended: accept a
-   verified Sandbox purchase, and grant its SKU credit as `trial` kind (expiring), once per account,
-   from the door's daily budget. That keeps review working and caps the cost at the trial budget.
-   The alternative is zero credit and a success response. Choose one.
+   deliver"). Granting the SKU amount (5, 20 or 50 USD) would make a free sandbox purchase free
+   money, and it does not fit a daily door budget of a few USD. Two options:
+   - **Option A (recommended): a bounded Sandbox grant.** A verified Sandbox purchase grants at most
+     the door's trial amount, never the SKU amount. It counts as the account's one trial: it is
+     refused if the trial is taken, and it uses the same `trial:<subject hash>` key. It is drawn
+     from the door's daily budget, and is `trial` kind, so it expires. It is behind a deploy flag
+     (`SANDBOX_PURCHASE_TRIAL_GRANT`) that is off by default. It requires the purchase-to-account
+     binding (skyphusion-labs/prism-control-plane#154) to be live first.
+   - **Option B: a success response with zero credit.** The Sandbox purchase is verified and
+     answered with success and no credit. App Review uses an account provisioned in advance. The
+     risk is a "purchase does not deliver" rejection.
+   Choose one. Until chosen, the flag stays off, which is Option B.
 4. **Retention of the subject hash after deletion.** Recommended: 12 months from deletion, then the
    row is deleted and a returning subject may take a trial again. Longer retention stops more
    farming and keeps more of a record of who deleted. "Indefinite" is the strongest control and
@@ -1130,13 +1206,13 @@ Controls are numbered as in `docs/threat-model-prism-e1.md` and skyphusion-labs/
 | 10 | App Attest verification, plus DeviceCheck bits for one trial per device | "Attestation" (iOS) | skyphusion-labs/prism-control-plane#136, #146 |
 | 11 | Play Integrity verification, tied to the Google subject | "Attestation" (Android) | skyphusion-labs/prism-control-plane#136, #146 |
 | 12 | Fail closed: no verified attestation means no trial credit | "Principles"; "Attestation"; `trial.reason` table | skyphusion-labs/prism-control-plane#136 |
-| 13 | No acceptance path selected by request content; lab modes are deploy settings, off in production | "Attestation" (lab modes); "Launch gates" | skyphusion-labs/prism-control-plane#136 |
+| 13 | No acceptance path selected by request content; lab modes are deploy settings, off in production | "Attestation" (lab modes); "Launch gates" | skyphusion-labs/prism-control-plane#136; store-redeem lab flags: skyphusion-labs/prism-control-plane#159 |
 | 14 | Rate limit before any call to Apple or Google | "Order of checks" (steps 2 and 4); "Attestation" (quota) | skyphusion-labs/prism-control-plane#143, #146 |
 | 15 | App Review path is an ordinary account made in advance | "The App Review path" | skyphusion-labs/prism-ios#84 (App Attest check on a review build) |
 | 16 | Trial credit is its own grant kind and expires | "The trial plan and trial credit" | skyphusion-labs/prism-control-plane#147 |
 | 17 | Keyed hash of the subject survives deletion; privacy notice says so | "Deletion and data kept" | skyphusion-labs/prism-control-plane#147 |
 | 18 | Scheduled reconcile is live; ceiling on unmetered requests per account | "Launch gates" (2); "The trial plan and trial credit" (unmetered requests) | skyphusion-labs/prism-control-plane#148 |
-| 19 | Playground signup uses its own credential, limited to signup, with its own budget | "The playground credential" | skyphusion-labs/prism#281 |
+| 19 | Playground signup uses its own credential, limited to signup, with its own budget | "The playground credential" | skyphusion-labs/prism#281 (playground side); the plane side (credential, its limit and budget): issue to be filed |
 | 20 | Limiter and attestation state hashed, pruned, stated in the privacy notice | "Limits and budget"; "Deletion and data kept" | skyphusion-labs/prism-control-plane#152 |
 | 21 | A redeemed store purchase is bound to the account that bought it | Deferred to skyphusion-labs/prism-control-plane#154. The signup design only supplies the account id the binding uses. The binding is a store-redeem change with client work in both apps, so it is built and tested there. | skyphusion-labs/prism-control-plane#154 |
 | 22 | App Store and Play refunds are handled | Deferred to skyphusion-labs/prism-control-plane#155. It needs Apple notifications and a Google voided-purchase read, which this section does not design. The refund of credit that is already spent is an owner decision on that issue. | skyphusion-labs/prism-control-plane#155 |
