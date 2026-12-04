@@ -148,6 +148,7 @@ describe("runCatalogRefresh", () => {
       input_micro_usd_per_mtok: 1,
       output_micro_usd_per_mtok: 2,
       unit_micro_usd: null,
+      unit_micro_usd_unit: null,
       priced_at: "2026-01-01",
       note: "operator floor",
     });
@@ -179,6 +180,7 @@ describe("runCatalogRefresh", () => {
       input_micro_usd_per_mtok: 1,
       output_micro_usd_per_mtok: 2,
       unit_micro_usd: 7700,
+      unit_micro_usd_unit: "audio_minute",
       priced_at: "2026-01-01",
       note: `${GATEWAY_COMPAT_NOTE_PREFIX}:2026-01-01`,
     });
@@ -212,6 +214,7 @@ describe("runCatalogRefresh", () => {
       input_micro_usd_per_mtok: 51000,
       output_micro_usd_per_mtok: 340000,
       unit_micro_usd: null,
+      unit_micro_usd_unit: null,
       priced_at: "2026-08-01",
       note: `${GATEWAY_COMPAT_NOTE_PREFIX}:2026-08-01`,
     });

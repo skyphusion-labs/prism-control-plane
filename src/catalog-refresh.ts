@@ -241,6 +241,7 @@ export async function runCatalogRefresh(args: CatalogRefreshArgs): Promise<Catal
       output_micro_usd_per_mtok: gatewayOut,
       // Preserve unit rates set for hybrid rows; chat normally has null unit.
       unit_micro_usd: prev?.unit_micro_usd ?? null,
+      unit_micro_usd_unit: prev?.unit_micro_usd_unit ?? null,
       priced_at: pricedAt,
       note,
     };

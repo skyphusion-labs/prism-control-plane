@@ -40,6 +40,7 @@ import {
 } from "../nonchat-upstream";
 import { periodBounds } from "../period";
 import { priceUnits } from "../meter";
+import { workflowBillableUnits } from "../longrun-units";
 import { d1Store } from "../store-d1";
 import type { UsageEvent } from "../store";
 
@@ -313,7 +314,7 @@ async function meterJob(
   if (!account) throw new Error("Account missing at meter time");
   const bounds = periodBounds(new Date());
   const periodBefore = await store.getPeriod(p.accountId, bounds.key);
-  const units = Math.max(1, Math.floor(p.billableUnits ?? 1));
+  const units = workflowBillableUnits(p);
   const priced = priceUnits(units, {
     microUsdPerUnit: p.unitMicroUsd,
     unit: p.unit as MeterUnit,

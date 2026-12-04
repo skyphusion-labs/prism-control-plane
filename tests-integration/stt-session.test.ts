@@ -172,8 +172,8 @@ async function seed(opts: SeedOpts = {}): Promise<Seed> {
   if (opts.unitMicroUsd !== undefined) {
     await env.DB.prepare(
       `INSERT INTO model_prices
-         (model_id, input_micro_usd_per_mtok, output_micro_usd_per_mtok, unit_micro_usd, priced_at, note)
-       VALUES (?, 0, 0, ?, '2026-08-07T00:00:00.000Z', 'operator override')`,
+         (model_id, input_micro_usd_per_mtok, output_micro_usd_per_mtok, unit_micro_usd, unit_micro_usd_unit, priced_at, note)
+       VALUES (?, 0, 0, ?, 'audio_minute', '2026-08-07T00:00:00.000Z', 'operator override')`,
     )
       .bind(FLUX_STT_MODEL, opts.unitMicroUsd)
       .run();

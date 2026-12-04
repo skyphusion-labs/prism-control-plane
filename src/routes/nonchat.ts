@@ -30,7 +30,7 @@ import {
   prefersAsyncImage,
   providerStateFailed,
 } from "../nonchat-upstream";
-import { resolveVideoDuration } from "../video-duration";
+import { hasVideoDurationSpec, resolveVideoDuration } from "../video-duration";
 import { periodBounds } from "../period";
 import { entitlesTier, planFromRow, type Plan } from "../plans";
 import { admitInFlight, SYNC_HOLD_SEC } from "../inflight";
@@ -58,6 +58,15 @@ interface NonChatGateOk {
   plan: Plan;
   model: CatalogEntry;
   unitPrice: UnitPrice;
+  /**
+   * Units this request is admitted and charged for. Video: the clamped seconds asked for. Every other
+   * door: 1 here (STT and TTS compute their own after the body is read). ONE value feeds the
+   * pre-flight, the sync charge, and the async admission; the Workflow meter gets it through
+   * `billableUnits`.
+   */
+  billableUnits: number;
+  /** Video only: the clamped duration the upstream body is built from. Null on other doors. */
+  durationSec: number | null;
   auth: { tokenId: string; value: string };
 }
 
@@ -180,6 +189,28 @@ async function gateNonChat(
     };
   }
 
+  // VIDEO IS PRICED BY THE SECONDS ASKED FOR (prism-control-plane#150). A video model with no duration
+  // spec, or whose rate is not per second, is refused: pricing it per request would let a 15 s clip
+  // cost one 5 s unit, and the 1-15 s fallback range is a guess.
+  let billableUnits = 1;
+  let durationSec: number | null = null;
+  if (model.modality === "video") {
+    if (!hasVideoDurationSpec(model.id) || unitPrice.unit !== "second") {
+      return {
+        ok: false,
+        response: errorResponse(
+          ctx.requestId,
+          "model_unpriced",
+          `Model "${model.id}" has no per-second rate and duration limits on this deployment, so it cannot be metered.`,
+          { billing: model.billing, modality: model.modality },
+        ),
+      };
+    }
+    const rawBody = (body.value ?? {}) as Record<string, unknown>;
+    durationSec = resolveVideoDuration(model.id, rawBody.duration ?? rawBody.seconds).seconds;
+    billableUnits = durationSec;
+  }
+
   if (!ctx.nonChatRunner) {
     return {
       ok: false,
@@ -232,8 +263,8 @@ async function gateNonChat(
     };
   }
 
-  // Pre-flight: at least one unit of the unit price must fit (zero rate always passes).
-  const minCharge = unitPrice.microUsdPerUnit;
+  // Pre-flight: the full charge for the units asked for must fit (zero rate always passes).
+  const minCharge = unitPrice.microUsdPerUnit * billableUnits;
   if (minCharge > 0) {
     const remaining =
       remainingAllowanceMicroUsd({
@@ -251,7 +282,7 @@ async function gateNonChat(
           ctx.requestId,
           "quota_exhausted",
           `Remaining balance ${remaining} micro-USD is below this model's unit rate ` +
-            `(${minCharge} micro-USD per ${unitPrice.unit}).`,
+            `(${unitPrice.microUsdPerUnit} micro-USD per ${unitPrice.unit}, ${billableUnits} ${unitPrice.unit}(s) asked for).`,
           { period: bounds.key },
         ),
       };
@@ -291,6 +322,8 @@ async function gateNonChat(
     plan,
     model,
     unitPrice,
+    billableUnits,
+    durationSec,
     auth: { tokenId: cred.credential.tokenId, value: cred.credential.value },
   };
 }
@@ -720,8 +753,9 @@ export async function handleVideoGenerations(ctx: Ctx, request: Request): Promis
     );
   }
 
-  // Optional duration (seconds or "8s"); clamped per model (CF limits, see video-duration.ts).
-  const durationSec = resolveVideoDuration(gate.model.id, raw.duration ?? raw.seconds).seconds;
+  // The gate clamped the duration once (CF limits, see video-duration.ts) and priced it. The upstream
+  // body, the pre-flight, the charge and the async admission all use this same value.
+  const durationSec = gate.durationSec as number;
 
   if (wantsAsync(request, raw)) {
     return startAsyncVideoJob(ctx, request, gate, prompt, imageUrl, durationSec);
@@ -732,7 +766,7 @@ export async function handleVideoGenerations(ctx: Ctx, request: Request): Promis
   return meterAndRespond(
     ctx,
     gate,
-    1,
+    gate.billableUnits,
     {
       model: gate.model.id,
       video: produced.video,
@@ -758,7 +792,7 @@ async function startAsyncVideoJob(
     lyrics: undefined,
     imageUrl,
     voice: undefined,
-    billableUnits: 1,
+    billableUnits: gate.billableUnits,
     durationSec,
   });
 }

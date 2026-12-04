@@ -199,8 +199,15 @@ picker should grey those out rather than discover the refusal at the error. Thin
 unspendable:
 
 - **No rate:** chat needs `price` (token micro-USD per MTok); non-chat / voice need `unit_price`
-  (micro-USD per request / audio minute / k-characters). Missing either is `409 model_unpriced`
-  until an operator sets one via `POST /admin/model-prices`.
+  (micro-USD per request / audio minute / k-characters / second). Missing either is `409 model_unpriced`
+  until an operator sets one via `POST /admin/model-prices`. A rate set there must name its unit
+  (`"unit"`), and the unit must match the catalog's unit for that model; a stored rate with a
+  different or missing unit is refused as `model_unpriced`, never read in the catalog unit.
+- **Video is priced per second.** `unit_price.unit` is `second` and the charge is the rate times the
+  seconds asked for (after clamping to the model's range; no `duration` means the model default).
+  The pre-flight needs the whole charge, not one second. The response carries `prism-unit: second` and
+  `prism-units: <seconds>`. A video model with no duration limits or no per-second rate is refused
+  as `model_unpriced`.
 - Calling a non-chat model on `/v1/chat/completions` returns `501 model_unsupported` and names the
   correct modality door (voice → `GET/WS /v1/stt/stream`).
 
@@ -629,7 +636,8 @@ does not get to invent. Status updated 2026-08-05.
    rates for other modalities are separate (item 4).
 4. **Non-chat unit rates for Unified Billing.** **UNPARKED 2026-08-05.** Operator unit rates are
    in `src/catalog.ts` for all catalog image / video / music UB models (per-request meter; video
-   uses the default clip duration the non-chat door sends). xAI image/video and several Google /
+   is per second since prism-control-plane#150, derived from the clip length each rate was set for
+   and rounded up to a whole micro-USD). xAI image/video and several Google /
    OpenAI image rates track vendor docs; remaining rates are conservative operator estimates until
    gateway cost rows refine them via `POST /admin/model-prices`. Unpriced remains a valid refusal
    for any future model that lands without a number.
