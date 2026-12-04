@@ -315,16 +315,16 @@ export const APPLE_MARKER_OIDS = {
 
 export function isXcodeStoreEnvironment(env: string | undefined): boolean {
   if (!env) return false;
-  const e = env.toLowerCase();
+  const e = env.trim().toLowerCase();
   return e === "xcode" || e === "localtesting" || e === "xcode.storekit";
 }
 
 export function isProductionStoreEnvironment(env: string | undefined): boolean {
   if (!env) return false;
-  return env.toLowerCase() === "production";
+  return env.trim().toLowerCase() === "production";
 }
 
 export function isSandboxStoreEnvironment(env: string | undefined): boolean {
   if (!env) return false;
-  return env.toLowerCase() === "sandbox";
+  return env.trim().toLowerCase() === "sandbox";
 }
