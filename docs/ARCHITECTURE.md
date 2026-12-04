@@ -347,7 +347,7 @@ Resolves [#15](https://github.com/skyphusion-labs/prism-control-plane/issues/15)
 the measurement rather than the first diagnosis, because the first diagnosis was partly wrong and the
 correction is the interesting part.
 
-Eleven live probes on 2026-08-05, all `@cf/meta/llama-3.2-1b-instruct` at 8 output tokens, each tagged
+Eleven live probes on 2026-08-05, all `@cf/google/gemma-4-26b-a4b-it` (a replacement id; the original probes used a since-retired 1B Llama) at 8 output tokens, each tagged
 with a distinct `cf-aig-metadata.request_id` and then looked up in the gateway's own log feed:
 
 | Probe | Status | `cf-aig-log-id` returned | Log row |

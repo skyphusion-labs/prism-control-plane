@@ -250,7 +250,7 @@ curl -sX POST localhost:8787/v1/clients \
 # 4. call a model (needs AI_GATEWAY_ID set, or this answers 503 by design)
 curl -si localhost:8787/v1/chat/completions \
   -H "authorization: Bearer pcp_..." -H 'content-type: application/json' \
-  -d '{"model":"@cf/meta/llama-3.2-3b-instruct","messages":[{"role":"user","content":"hi"}]}'
+  -d '{"model":"@cf/google/gemma-4-26b-a4b-it","messages":[{"role":"user","content":"hi"}]}'
 ```
 
 Step 4 spends real Workers AI inference. Steps 1 to 3 do not.

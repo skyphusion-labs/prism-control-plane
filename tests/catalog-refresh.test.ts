@@ -25,12 +25,12 @@ function sourceOf(models: GatewayModelRate[], malformed = 0): GatewayModelSource
 describe("parseGatewayModelRate + conversion", () => {
   it("parses cost_in/cost_out", () => {
     const row = parseGatewayModelRate({
-      id: "workers-ai/@cf/meta/llama-3.2-3b-instruct",
+      id: "workers-ai/@cf/google/gemma-4-26b-a4b-it",
       cost_in: 5.1e-8,
       cost_out: 3.4e-7,
       owned_by: "workers-ai",
     });
-    expect(row?.id).toBe("workers-ai/@cf/meta/llama-3.2-3b-instruct");
+    expect(row?.id).toBe("workers-ai/@cf/google/gemma-4-26b-a4b-it");
     expect(microUsdPerMTokFromUsdPerToken(5.1e-8)).toBe(51000);
     expect(microUsdPerMTokFromUsdPerToken(3.4e-7)).toBe(340000);
   });
@@ -48,8 +48,8 @@ describe("parseGatewayModelRate + conversion", () => {
 
 describe("gateway id join", () => {
   it("aliases @cf, xai, and google", () => {
-    expect(gatewayIdCandidates("@cf/meta/llama-3.2-3b-instruct")).toContain(
-      "workers-ai/@cf/meta/llama-3.2-3b-instruct",
+    expect(gatewayIdCandidates("@cf/google/gemma-4-26b-a4b-it")).toContain(
+      "workers-ai/@cf/google/gemma-4-26b-a4b-it",
     );
     expect(gatewayIdCandidates("xai/grok-4.5")).toEqual(
       expect.arrayContaining(["xai/grok-4.5", "grok/grok-4.5", "xai/xai/grok-4.5"]),
@@ -62,17 +62,17 @@ describe("gateway id join", () => {
   it("matches workers-ai prefix for catalog @cf id", () => {
     const map = new Map<string, GatewayModelRate>([
       [
-        "workers-ai/@cf/meta/llama-3.2-3b-instruct",
+        "workers-ai/@cf/google/gemma-4-26b-a4b-it",
         {
-          id: "workers-ai/@cf/meta/llama-3.2-3b-instruct",
+          id: "workers-ai/@cf/google/gemma-4-26b-a4b-it",
           costInUsdPerToken: 5.1e-8,
           costOutUsdPerToken: 3.4e-7,
           ownedBy: "workers-ai",
         },
       ],
     ]);
-    expect(matchGatewayRate("@cf/meta/llama-3.2-3b-instruct", map)?.id).toBe(
-      "workers-ai/@cf/meta/llama-3.2-3b-instruct",
+    expect(matchGatewayRate("@cf/google/gemma-4-26b-a4b-it", map)?.id).toBe(
+      "workers-ai/@cf/google/gemma-4-26b-a4b-it",
     );
   });
 });
@@ -88,8 +88,8 @@ describe("isOperatorProtectedNote", () => {
 
 describe("runCatalogRefresh", () => {
   const NOW = new Date("2026-08-05T15:00:00.000Z");
-  const MODEL = "@cf/meta/llama-3.2-3b-instruct";
-  const GW_ID = "workers-ai/@cf/meta/llama-3.2-3b-instruct";
+  const MODEL = "@cf/google/gemma-4-26b-a4b-it";
+  const GW_ID = "workers-ai/@cf/google/gemma-4-26b-a4b-it";
 
   async function store() {
     const s = new FakeStore({ nowSeconds: Math.floor(NOW.getTime() / 1000) });

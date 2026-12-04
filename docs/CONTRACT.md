@@ -173,8 +173,8 @@ not listed-and-forbidden: the picker in the app should never show an option that
   "object": "list",
   "data": [
     {
-      "id": "@cf/meta/llama-3.2-3b-instruct",
-      "display_name": "Llama 3.2 3B",
+      "id": "@cf/google/gemma-4-26b-a4b-it",
+      "display_name": "Gemma 4 26B (vision)",
       "modality": "chat",
       "billing": "workers-ai",
       "tier": "standard",

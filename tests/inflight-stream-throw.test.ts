@@ -25,7 +25,7 @@ import type { Ctx } from "../src/routes/shared";
 import { FakeStore, testPlan } from "./fake-store";
 
 const NOW = new Date("2026-08-04T12:00:00.000Z");
-const MODEL = "@cf/meta/llama-3.2-3b-instruct";
+const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const FRAMES = [
   'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',
   'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":10}}\n\n',

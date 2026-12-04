@@ -19,7 +19,7 @@ const PRICE: TokenPrice = {
 
 describe("extractUsage", () => {
   it("reads the Workers AI shape", () => {
-    // The shape @cf/meta/llama-3.2-3b-instruct answers with.
+    // The shape @cf/google/gemma-4-26b-a4b-it answers with.
     expect(
       extractUsage({ response: "hi", usage: { prompt_tokens: 31, completion_tokens: 24 } }),
     ).toEqual({ inputTokens: 31, outputTokens: 24 });

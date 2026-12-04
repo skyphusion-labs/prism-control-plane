@@ -51,7 +51,7 @@ export type MeterOutcome =
  * Read token counts out of whatever the upstream returned.
  *
  * DEFENSIVE BY DESIGN, and not because the shapes are unknown -- because there are genuinely SEVERAL,
- * verified on 2026-08-04: `@cf/meta/llama-3.2-3b-instruct` answers the Workers AI shape
+ * verified on 2026-08-04: older `@cf/meta` Llama models answered the legacy Workers AI shape
  * (`{ response, usage }`), while `@cf/zai-org/glm-4.7-flash` and `@cf/google/gemma-4-26b-a4b-it`
  * answer the OpenAI shape (`{ choices, usage }`). Both spell usage the same way
  * (`prompt_tokens` / `completion_tokens`), so ONE reader covers both.

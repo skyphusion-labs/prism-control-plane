@@ -70,7 +70,6 @@ describe("buildSttParams", () => {
 
   it("classic whisper uses uint8 array (not base64 string)", () => {
     expect(isClassicWhisperUint8Model("@cf/openai/whisper")).toBe(true);
-    expect(isClassicWhisperUint8Model("@cf/openai/whisper-tiny-en")).toBe(true);
     expect(isClassicWhisperUint8Model("@cf/openai/whisper-large-v3-turbo")).toBe(false);
     const p = buildSttParams("@cf/openai/whisper", b64);
     expect(Array.isArray(p.audio)).toBe(true);

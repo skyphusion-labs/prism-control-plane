@@ -158,9 +158,7 @@ export function isFlux2Model(modelId: string): boolean {
 export function isBindingOnlyImageModel(modelId: string): boolean {
   return (
     isFlux2Model(modelId) ||
-    modelId === "@cf/leonardo/phoenix-1.0" ||
-    modelId === "@cf/lykon/dreamshaper-8-lcm" ||
-    modelId === "@cf/stabilityai/stable-diffusion-xl-base-1.0"
+    modelId === "@cf/leonardo/phoenix-1.0"
   );
 }
 
@@ -484,12 +482,8 @@ export function buildImageParams(
     if (image) body.input_image_0 = stripDataUrlToBase64(image);
     return body;
   }
-  if (modelId === "@cf/stabilityai/stable-diffusion-xl-base-1.0") {
-    // Pure t2i; step field is num_steps (max 20), not steps.
-    return { prompt, width: 1024, height: 1024, num_steps: 20 };
-  }
   if (modelId.startsWith("@cf/")) {
-    // Leonardo / Dreamshaper / etc.: pure t2i on Workers AI.
+    // Leonardo / etc.: pure t2i on Workers AI.
     return { prompt, width: 1024, height: 1024, steps: 25 };
   }
   // Unified Billing providers (mirror prism proxied-image-params + CF image_input shapes)
@@ -550,9 +544,6 @@ export function buildTtsParams(
   opts?: { voice?: string },
 ): Record<string, unknown> {
   text = clipPrompt(text);
-  if (modelId.includes("melotts")) {
-    return { prompt: text, lang: "en" };
-  }
   // Deepgram aura-1 / aura-2 — locale-aware default (ES cannot use luna).
   const speaker =
     typeof opts?.voice === "string" && opts.voice.trim()
@@ -568,7 +559,7 @@ export function buildTtsParams(
 
 /**
  * Build Workers AI STT params. Schema differs by model (verified 2026-08-06 CF schemas):
- * - `@cf/openai/whisper` / `whisper-tiny-en`: `{ audio: number[] }` uint8 0-255 (file bytes)
+ * - `@cf/openai/whisper`: `{ audio: number[] }` uint8 0-255 (file bytes)
  * - `@cf/openai/whisper-large-v3-turbo`: `{ audio: base64 string }`
  * - `@cf/deepgram/*`: not JSON over REST; use {@link buildDeepgramSttBindingParams} + AI binding
  *
@@ -596,9 +587,7 @@ export function buildSttParams(modelId: string, audioBase64: string): Record<str
 export function isClassicWhisperUint8Model(modelId: string): boolean {
   return (
     modelId === "@cf/openai/whisper" ||
-    modelId === "@cf/openai/whisper-tiny-en" ||
-    modelId.endsWith("/whisper") ||
-    modelId.endsWith("/whisper-tiny-en")
+    modelId.endsWith("/whisper")
   );
 }
 

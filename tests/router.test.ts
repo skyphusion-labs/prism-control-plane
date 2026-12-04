@@ -20,7 +20,7 @@ import { FakeLogSource, logRow } from "./fake-gateway-logs";
 import { FakeStore, testPlan } from "./fake-store";
 
 const NOW = new Date("2026-08-04T12:00:00.000Z");
-const MODEL = "@cf/meta/llama-3.2-3b-instruct";
+const MODEL = "@cf/google/gemma-4-26b-a4b-it";
 /** A catalog model that is not chat, so it has no door here. */
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 
@@ -393,13 +393,13 @@ describe("POST /v1/chat/completions", () => {
     expect(response.status).toBe(200);
 
     // 1,000,000 input at 50,900/Mtok = 50,900; 1,000,000 output at 335,000/Mtok = 335,000.
-    expect(response.headers.get("prism-usage-micro-usd")).toBe("385900");
+    expect(response.headers.get("prism-usage-micro-usd")).toBe("400000");
     expect(response.headers.get("prism-metered")).toBe("true");
     expect(response.headers.get("prism-usage-recorded")).toBe("true");
     expect(response.headers.get("prism-period")).toBe("2026-08");
     expect(response.headers.get("prism-credit-micro-usd")).toBe("1000000");
-    expect(response.headers.get("prism-spent-micro-usd")).toBe("385900");
-    expect(response.headers.get("prism-credit-remaining-micro-usd")).toBe("614100");
+    expect(response.headers.get("prism-spent-micro-usd")).toBe("400000");
+    expect(response.headers.get("prism-credit-remaining-micro-usd")).toBe("600000");
     expect(response.headers.get("prism-model")).toBe(MODEL);
 
     // OpenAI-shaped body so an OpenAI SDK consumes it unchanged.
@@ -411,15 +411,15 @@ describe("POST /v1/chat/completions", () => {
     });
 
     expect(h.store.events).toHaveLength(1);
-    expect(h.store.events[0]).toMatchObject({ metered: true, micro_usd: 385_900, gateway_log_id: "log_1" });
+    expect(h.store.events[0]).toMatchObject({ metered: true, micro_usd: 400_000, gateway_log_id: "log_1" });
     expect(h.store.periods.get("acct_1|2026-08")).toMatchObject({
-      micro_usd: 385_900,
+      micro_usd: 400_000,
       requests: 1,
       unmetered_requests: 0,
     });
     // The account counter, not just the period counter. This is the one the prepaid gate reads, so a period
     // row that moves while the account's spend does not would leave the gate permanently open.
-    expect(h.store.accounts.get("acct_1")?.spent_micro_usd).toBe(385_900);
+    expect(h.store.accounts.get("acct_1")?.spent_micro_usd).toBe(400_000);
   });
 
   it("never leaks the upstream credential to the client", async () => {
@@ -534,7 +534,7 @@ describe("POST /v1/chat/completions", () => {
     expect(h.store.events).toHaveLength(1);
     expect(h.store.events[0]).toMatchObject({
       metered: true,
-      micro_usd: 385_900,
+      micro_usd: 400_000,
       input_tokens: 1_000_000,
       output_tokens: 1_000_000,
       gateway_log_id: "log_stream",
@@ -554,7 +554,7 @@ describe("POST /v1/chat/completions", () => {
     // THE ARITHMETIC IS SPELLED OUT so a rate change cannot quietly turn this into a tautology:
     //   prompt   "What is a neuron?"                 = 17 bytes -> floor(17/4) = 4 input tokens
     //   received "Neurons " + "measure compute."     = 24 bytes -> floor(24/4) = 6 output tokens
-    //   money    4 * 50_900 + 6 * 335_000 = 2_213_600 micro-USD per Mtok -> 2.2136 -> floor = 2
+    //   money    4 * 100_000 + 6 * 300_000 = 2_200_000 micro-USD per Mtok -> 2.2 -> floor = 2
     const h = await harness({
       result: {
         outcome: "stream",
@@ -594,7 +594,7 @@ describe("POST /v1/chat/completions", () => {
     // The charge must never exceed what a measured run of the same received bytes would have cost.
     // Flooring is the whole concession that made charging an estimate acceptable.
     expect(h.store.events[0].micro_usd).toBeLessThan(
-      Math.ceil((4 * 50_900 + 6 * 335_000) / 1_000_000) + 1,
+      Math.ceil((4 * 100_000 + 6 * 300_000) / 1_000_000) + 1,
     );
   });
 
@@ -808,8 +808,8 @@ describe("POST /v1/chat/completions", () => {
     // Same pinned request id both times: the ledger ignores the duplicate and the counter does not move
     // twice. A retried write must never advance the rolled-up total past the rows it summarises.
     expect(h.store.events).toHaveLength(1);
-    expect(h.store.periods.get("acct_1|2026-08")?.micro_usd).toBe(385_900);
-    expect(h.store.accounts.get("acct_1")?.spent_micro_usd).toBe(385_900);
+    expect(h.store.periods.get("acct_1|2026-08")?.micro_usd).toBe(400_000);
+    expect(h.store.accounts.get("acct_1")?.spent_micro_usd).toBe(400_000);
   });
 
   it("400s the retired chat-door image field", async () => {
@@ -908,22 +908,22 @@ describe("GET /v1/usage", () => {
     const response = await handleRequest(h.ctx, get("/v1/usage", h.key));
     expect(await response.json()).toEqual({
       credit_micro_usd: 1_000_000,
-      spent_micro_usd: 385_900,
-      remaining_micro_usd: 614_100,
+      spent_micro_usd: 400_000,
+      remaining_micro_usd: 600_000,
       monthly_included_micro_usd: 0,
       allowance_spent_micro_usd: 0,
       allowance_remaining_micro_usd: 0,
-      spendable_remaining_micro_usd: 614_100,
+      spendable_remaining_micro_usd: 600_000,
       overage: false,
       period: "2026-08",
       period_start: "2026-08-01T00:00:00.000Z",
       period_end: "2026-09-01T00:00:00.000Z",
-      period_micro_usd: 385_900,
+      period_micro_usd: 400_000,
       period_requests: 1,
       period_unmetered_requests: 0,
       period_adjust_spend_micro_usd: 0,
       period_adjust_credit_micro_usd: 0,
-      period_reconciled_micro_usd: 385_900,
+      period_reconciled_micro_usd: 400_000,
     });
   });
 
@@ -940,8 +940,8 @@ describe("GET /v1/usage", () => {
       gateway_log_id: "log_up",
       period_key: "2026-08",
       model_id: MODEL,
-      estimate_micro_usd: 385_900,
-      gateway_micro_usd: 386_400,
+      estimate_micro_usd: 400_000,
+      gateway_micro_usd: 400_500,
       delta_micro_usd: 500,
       direction: "spend",
       applied_micro_usd: 500,
@@ -956,7 +956,7 @@ describe("GET /v1/usage", () => {
       gateway_log_id: "log_down",
       period_key: "2026-08",
       model_id: MODEL,
-      estimate_micro_usd: 385_900,
+      estimate_micro_usd: 400_000,
       gateway_micro_usd: 385_800,
       delta_micro_usd: -100,
       direction: "credit",
@@ -968,14 +968,14 @@ describe("GET /v1/usage", () => {
     const response = await handleRequest(h.ctx, get("/v1/usage", h.key));
     expect(await response.json()).toMatchObject({
       // THE ESTIMATE IS UNCHANGED. That is the property the two separate counters exist to preserve.
-      period_micro_usd: 385_900,
+      period_micro_usd: 400_000,
       period_adjust_spend_micro_usd: 500,
       period_adjust_credit_micro_usd: 100,
-      period_reconciled_micro_usd: 386_300,
+      period_reconciled_micro_usd: 400_400,
       // A downward true-up is a credit grant, not a decrement of spend: both columns only ever rise.
-      spent_micro_usd: 386_400,
+      spent_micro_usd: 400_500,
       credit_micro_usd: 1_000_100,
-      remaining_micro_usd: 613_700,
+      remaining_micro_usd: 599_600,
     });
   });
 
