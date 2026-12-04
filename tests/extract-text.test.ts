@@ -11,7 +11,7 @@ describe("extractText", () => {
   });
 
   it("falls back to reasoning_content when content is null", () => {
-    // Measured: @cf/qwen/qwen3-30b-a3b-fp8, @cf/zai-org/glm-4.7-flash with max_tokens small.
+    // Measured: @cf/zai-org/glm-4.7-flash with max_tokens small.
     expect(
       extractText({
         choices: [

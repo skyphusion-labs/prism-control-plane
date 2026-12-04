@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- **Removed the 13 Workers AI models Cloudflare retired on 2026-11-20 (#133).** They answered HTTP 410
+  (error 5028). Chat: deepseek-r1-distill-qwen-32b, nemotron-3-120b-a12b, qwq-32b, qwen3-30b-a3b-fp8,
+  kimi-k2.6, kimi-k2.7-code, glm-5.2, llama-3.2-1b-instruct, llama-3.2-3b-instruct. Image:
+  stable-diffusion-xl-base-1.0, dreamshaper-8-lcm. TTS: melotts. STT: whisper-tiny-en. Added the four
+  replacements prism#250 chose (deepseek-v4.1-flash-1017, glm-5.3, qwen3.8-27b, inkling-2-small),
+  priced from the Workers AI pricing page on 2026-12-03. `tests/retired-models.test.ts` fails if any
+  retired id returns to the catalog.
+
 ## [1.2.0] - 2026-12-02
 
 ### Changed

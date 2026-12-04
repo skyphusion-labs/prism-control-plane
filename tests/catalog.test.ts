@@ -62,7 +62,7 @@ describe("CATALOG", () => {
 
 describe("findModel", () => {
   it("finds a catalog entry and refuses anything else", () => {
-    expect(findModel("@cf/meta/llama-3.2-3b-instruct")?.modality).toBe("chat");
+    expect(findModel("@cf/google/gemma-4-26b-a4b-it")?.modality).toBe("chat");
     expect(findModel("no/such-model")).toBeUndefined();
     expect(findModel("")).toBeUndefined();
   });

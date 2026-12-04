@@ -10,7 +10,7 @@
 
 /** One row from GET .../compat/models. */
 export interface GatewayModelRate {
-  /** Gateway model id, e.g. workers-ai/@cf/meta/llama-3.2-3b-instruct or openai/gpt-5.5. */
+  /** Gateway model id, e.g. workers-ai/@cf/google/gemma-4-26b-a4b-it or openai/gpt-5.5. */
   id: string;
   /** USD per input token (may be 0). */
   costInUsdPerToken: number;

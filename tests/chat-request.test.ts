@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MAX_CONTENT_CHARS, MAX_MESSAGES, parseChatRequest } from "../src/chat-request";
 
 const valid = {
-  model: "@cf/meta/llama-3.2-3b-instruct",
+  model: "@cf/google/gemma-4-26b-a4b-it",
   messages: [{ role: "user", content: "hi" }],
 };
 

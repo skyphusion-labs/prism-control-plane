@@ -21,7 +21,6 @@ describe("imageAcceptsReference / capabilitiesFor", () => {
     expect(imageAcceptsReference("google/imagen-4")).toBe(false);
     expect(imageAcceptsReference("bytedance/seedream-5-pro")).toBe(false);
     expect(imageAcceptsReference("recraft/recraftv4")).toBe(false);
-    expect(imageAcceptsReference("@cf/stabilityai/stable-diffusion-xl-base-1.0")).toBe(false);
   });
 
   it("publishes text-to-image on every image model; image-input only on dual", () => {
@@ -116,8 +115,7 @@ describe("flux-2 multipart + binding-only image routing", () => {
     expect(isFlux2Model("@cf/black-forest-labs/flux-2-dev")).toBe(true);
     expect(isBindingOnlyImageModel("@cf/black-forest-labs/flux-2-klein-4b")).toBe(true);
     expect(isBindingOnlyImageModel("@cf/leonardo/phoenix-1.0")).toBe(true);
-    expect(isBindingOnlyImageModel("@cf/lykon/dreamshaper-8-lcm")).toBe(true);
-    expect(isBindingOnlyImageModel("@cf/stabilityai/stable-diffusion-xl-base-1.0")).toBe(true);
+    expect(isBindingOnlyImageModel("@cf/black-forest-labs/flux-2-klein-9b")).toBe(true);
     expect(isBindingOnlyImageModel("@cf/black-forest-labs/flux-1-schnell")).toBe(false);
   });
 

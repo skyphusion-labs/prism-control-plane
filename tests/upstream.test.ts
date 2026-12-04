@@ -36,7 +36,7 @@ const DEPS: GatewayRunnerDeps = {
 
 function request(overrides: Partial<InferenceRequest> = {}): InferenceRequest {
   return {
-    upstreamModel: "@cf/meta/llama-3.2-1b-instruct",
+    upstreamModel: "@cf/google/gemma-4-26b-a4b-it",
     billing: "workers-ai",
     messages: [{ role: "user", content: "hi" }],
     maxTokens: 16,
@@ -157,7 +157,7 @@ describe("upstreamBody", () => {
     expect(body.stream_options).toBeUndefined();
     expect(body.temperature).toBeUndefined();
     expect(body.top_p).toBeUndefined();
-    expect(body).toMatchObject({ model: "@cf/meta/llama-3.2-1b-instruct", max_tokens: 16 });
+    expect(body).toMatchObject({ model: "@cf/google/gemma-4-26b-a4b-it", max_tokens: 16 });
   });
 
   it("uses max_completion_tokens for openai/* , xai/* , and grok/* models", () => {

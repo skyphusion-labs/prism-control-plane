@@ -24,9 +24,4 @@ describe("buildTtsParams", () => {
     expect(p.speaker).toBe("athena");
     expect(p.voice).toBe("athena");
   });
-
-  it("uses melotts prompt/lang shape", () => {
-    const p = buildTtsParams("@cf/myshell-ai/melotts", "hola");
-    expect(p).toEqual({ prompt: "hola", lang: "en" });
-  });
 });

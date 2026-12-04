@@ -13,7 +13,7 @@ describe("safeCfRunPath", () => {
     expect(safeCfRunPath("@cf/black-forest-labs/flux-1-schnell")).toBe(
       "%40cf/black-forest-labs/flux-1-schnell",
     );
-    expect(safeCfRunPath("@cf/myshell-ai/melotts")).toContain("melotts");
+    expect(safeCfRunPath("@cf/deepgram/aura-2-en")).toContain("aura-2-en");
   });
 
   it("rejects path traversal and non-@cf ids", () => {
