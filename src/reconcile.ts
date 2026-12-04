@@ -16,6 +16,8 @@
 //   no_request_id     the row carries no `cf-aig-metadata.request_id`. Not traffic this plane sent.
 //   cached            a gateway cache hit. Cost semantics are deliberately unresolved here; see below.
 //   unknown_cost      the row carries no usable cost. Unknown is not zero, so nothing moves.
+//   zero_cost         the gateway says 0 for a request we charged for. Zero is NO EVIDENCE of a refund
+//                     (the gateway may simply have no rate for the model): nothing moves, and it is a finding.
 //   no_ledger_row     the row names a request we have no ledger entry for. A FINDING, not a no-op.
 //   account_mismatch  metadata and ledger disagree on whose request this was. Refuse, loudly.
 //
@@ -49,6 +51,7 @@ export type SkipReason =
   | "no_request_id"
   | "cached"
   | "unknown_cost"
+  | "zero_cost"
   | "no_ledger_row"
   | "account_mismatch";
 
@@ -162,6 +165,24 @@ export function decideAdjustment(log: GatewayLogRow, event: LedgerEstimate | nul
     return { outcome: "in_agreement", microUsd: gatewayMicroUsd, event };
   }
 
+  // A GATEWAY COST OF 0 AGAINST A CHARGE ABOVE 0 IS NOT A REFUND (prism-control-plane#148, S1-13).
+  // Zero is a number, so `costMicroUsd === 0` slips past the unknown_cost refusal above. But the gateway
+  // reports 0 for more than "it was free": a failed attempt, or a model the gateway has no rate for
+  // (the operator-priced image and video models), looks the same. Reading that as "the biller charged
+  // nothing" would credit the WHOLE charge back on every such request, which is free service on any
+  // trial account. Zero is no evidence, so nothing moves and the run reports it. Remove this guard and
+  // a zero-cost row on a priced request refunds it in full.
+  if (gatewayMicroUsd === 0 && estimateMicroUsd > 0) {
+    return {
+      outcome: "skipped",
+      reason: "zero_cost",
+      detail:
+        `gateway log ${log.id} reports cost 0 for request ${log.requestId}, but this plane charged ` +
+        `${estimateMicroUsd} micro-USD. A zero cost is not evidence the request was free (the gateway ` +
+        "may have no rate for this model, or this was a failed attempt), so no credit was applied",
+    };
+  }
+
   return {
     outcome: "adjust",
     direction: deltaMicroUsd > 0 ? "spend" : "credit",
@@ -173,9 +194,51 @@ export function decideAdjustment(log: GatewayLogRow, event: LedgerEstimate | nul
   };
 }
 
-/** The idempotency key a true-up is written under. One per gateway log row, forever. */
+/** The idempotency key a true-up is written under, per gateway log row. Legacy shape; see below. */
 export function adjustmentIdempotencyKey(gatewayLogId: string): string {
   return `aig:${gatewayLogId}`;
+}
+
+/**
+ * The idempotency key a true-up is written under now: ONE PER REQUEST ID, forever.
+ *
+ * A request can have more than one gateway row (the vision licence retry sends the same request id
+ * twice). A key per gateway row let each row be compared alone with the full charge and credited once
+ * each. The unit of money is the request, so the key is too: the gateway rows are summed first, and the
+ * sum is trued up at most once.
+ */
+export function requestAdjustmentIdempotencyKey(requestId: string): string {
+  return `aig:req:${requestId}`;
+}
+
+/**
+ * Fold every gateway row of ONE request id into a single row, so the ledger charge is compared with
+ * the request's whole cost and not with each row alone (prism-control-plane#148, S1-13).
+ *
+ * - cost: the sum of the rows' costs; null if ANY row has no cost (unknown, never zero), so the request
+ *   is refused as unknown_cost and nothing is trued up.
+ * - cached: true if any row was a cache hit (the whole request then stays out of scope, conservatively).
+ * - accountId: the rows' shared tag. Rows that disagree get a value no ledger account can equal, so the
+ *   decision refuses with account_mismatch instead of picking a side.
+ * - id and createdAt: the first row's id (the audit pointer) and the newest row's time.
+ */
+export function aggregateGatewayRows(rows: readonly GatewayLogRow[]): GatewayLogRow {
+  const first = rows[0]!;
+  if (rows.length === 1) return first;
+  // ANY row without a cost makes the whole request's cost unknown. Summing only the rows that carry one
+  // treated the missing row as 0: [null, 40] against a 100 charge would credit 60 (ernst, R1).
+  const costs = rows.map((r) => r.costMicroUsd);
+  const anyUnknown = costs.some((c) => c === null);
+  const accounts = [...new Set(rows.map((r) => r.accountId).filter((a): a is string => a !== null))];
+  let createdAt = first.createdAt;
+  for (const r of rows) if (Date.parse(r.createdAt) > Date.parse(createdAt)) createdAt = r.createdAt;
+  return {
+    ...first,
+    createdAt,
+    cached: rows.some((r) => r.cached),
+    costMicroUsd: anyUnknown ? null : costs.reduce((a: number, b) => a + (b as number), 0),
+    accountId: accounts.length === 0 ? null : accounts.length === 1 ? accounts[0]! : `conflict:${accounts.join("|")}`,
+  };
 }
 
 export interface ReconcileTotals {
@@ -188,6 +251,7 @@ export interface ReconcileTotals {
   skipped_no_request_id: number;
   skipped_cached: number;
   skipped_unknown_cost: number;
+  skipped_zero_cost: number;
   skipped_no_ledger_row: number;
   skipped_account_mismatch: number;
 }
@@ -203,6 +267,7 @@ export function emptyTotals(): ReconcileTotals {
     skipped_no_request_id: 0,
     skipped_cached: 0,
     skipped_unknown_cost: 0,
+    skipped_zero_cost: 0,
     skipped_no_ledger_row: 0,
     skipped_account_mismatch: 0,
   };
@@ -243,6 +308,9 @@ export function tally(decisions: readonly ReconcileDecision[]): ReconcileTotals 
         break;
       case "unknown_cost":
         totals.skipped_unknown_cost += 1;
+        break;
+      case "zero_cost":
+        totals.skipped_zero_cost += 1;
         break;
       case "no_ledger_row":
         totals.skipped_no_ledger_row += 1;
@@ -290,6 +358,12 @@ export function nextWatermark(args: {
   current: string;
   newestProcessed: string | null;
   nowMs: number;
+  /**
+   * Earliest instant (epoch ms) of a row this run READ BUT HELD BACK (see holdBackTrailingGroup). The
+   * watermark must stay strictly before it: the feed query is "created after the watermark", so a
+   * watermark at or past a held row would make that row invisible forever.
+   */
+  heldBackFromMs?: number | null;
 }): string | null {
   // COMPARED AS INSTANTS, NOT AS STRINGS. `current` came out of D1 and `newestProcessed` came out of
   // Cloudflare, so their textual shapes are two other systems' choices; a lexical comparison between
@@ -298,7 +372,37 @@ export function nextWatermark(args: {
   const ceilingMs = args.nowMs - SETTLE_MS;
   const currentMs = Date.parse(args.current);
   const newestMs = args.newestProcessed === null ? NaN : Date.parse(args.newestProcessed);
-  const candidateMs = Number.isFinite(newestMs) && newestMs < ceilingMs ? newestMs : ceilingMs;
+  let candidateMs = Number.isFinite(newestMs) && newestMs < ceilingMs ? newestMs : ceilingMs;
+  if (args.heldBackFromMs != null && Number.isFinite(args.heldBackFromMs)) {
+    candidateMs = Math.min(candidateMs, args.heldBackFromMs - 1);
+  }
   if (Number.isFinite(currentMs) && candidateMs <= currentMs) return null;
   return new Date(candidateMs).toISOString();
+}
+
+/**
+ * Drop the trailing request group from a run that stopped early, so a request is never trued up from
+ * PART of its gateway rows.
+ *
+ * A run stops early at the row cap or at the settling edge. The last request id in the batch may have
+ * more rows past the stop, and summing only the ones seen would make the comparison wrong in the same
+ * way the per-row comparison was. The tail request is held back whole, together with any row at or after
+ * its earliest time, so the watermark (which is a strict "created after") can never step over a held
+ * row. If holding back would empty the batch the batch is returned as it was (a run must make
+ * progress), unless `allowEmpty` is set.
+ */
+export function holdBackTrailingGroup(
+  rows: readonly GatewayLogRow[],
+  opts: { allowEmpty?: boolean } = {},
+): GatewayLogRow[] {
+  if (rows.length === 0) return [];
+  const tailRequestId = rows[rows.length - 1]!.requestId;
+  if (tailRequestId === null) return [...rows];
+  let cutMs = Infinity;
+  for (const r of rows) if (r.requestId === tailRequestId) cutMs = Math.min(cutMs, Date.parse(r.createdAt));
+  if (!Number.isFinite(cutMs)) return [...rows];
+  const kept = rows.filter((r) => r.requestId !== tailRequestId && Date.parse(r.createdAt) < cutMs);
+  // Empty is allowed at the settling edge (time moves, the next run sees the whole request) but not at
+  // the row cap (a request with more rows than the cap would otherwise stall the run forever).
+  return kept.length === 0 && !opts.allowEmpty ? [...rows] : kept;
 }

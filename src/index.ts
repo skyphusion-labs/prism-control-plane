@@ -31,6 +31,7 @@ import {
   handleGrantCredit,
   handleRevokeClient,
   handleSetModelPrice,
+  handleUnsuspendAccount,
   handleUpsertPlan,
 } from "./routes/admin";
 import { handleMe, handleModels, handleUsage } from "./routes/account";
@@ -75,6 +76,7 @@ export { PlaneLongRunWorkflow } from "./routes/longrun-workflow";
 
 const REVOKE_CLIENT_PATH = /^\/admin\/clients\/([A-Za-z0-9_-]{1,64})\/revoke$/;
 const CREDIT_PATH = /^\/admin\/accounts\/([A-Za-z0-9_-]{1,64})\/credits$/;
+const UNSUSPEND_PATH = /^\/admin\/accounts\/([A-Za-z0-9_-]{1,64})\/unsuspend$/;
 
 /**
  * The upstream credential source for this deployment, or null when it cannot issue one at all.
@@ -211,6 +213,8 @@ async function routeRequest(ctx: Ctx, request: Request): Promise<Response> {
   if (revokeClient) return await handleRevokeClient(ctx, request, revokeClient[1]);
   const credit = method === "POST" ? CREDIT_PATH.exec(path) : null;
   if (credit) return await handleGrantCredit(ctx, request, credit[1]);
+  const unsuspend = method === "POST" ? UNSUSPEND_PATH.exec(path) : null;
+  if (unsuspend) return await handleUnsuspendAccount(ctx, request, unsuspend[1]);
 
   return errorResponse(ctx.requestId, "not_found", `No route for ${method} ${path}.`);
 }
@@ -280,6 +284,7 @@ export default {
       now,
       dryRun: !reconcileCronLive(env),
       lookbackMs: initialLookbackMs(env),
+      env,
     });
   },
 };

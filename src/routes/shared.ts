@@ -1,6 +1,7 @@
 // Primitives every route shares: the injected dependency bundle, and the ONE mapping from an auth
 // failure to a wire response.
 
+import { checkUnmeteredCeiling } from "../unmetered";
 import { errorResponse } from "../http";
 import type { Env } from "../env";
 import type { GatewayLogSource } from "../aig-logs";
@@ -112,4 +113,29 @@ export async function requireCaller(ctx: Ctx, request: Request): Promise<AuthedR
  * which throttles them together rather than exempting them. */
 export function clientIp(request: Request): string {
   return request.headers.get("cf-connecting-ip") ?? "unknown";
+}
+
+/**
+ * The unmetered-ceiling refusal for one admitted caller, or null to proceed (prism-control-plane#148).
+ *
+ * Called by every door that spends, right after the rate limit. `locked_out` is a 429 `unmetered_limit`
+ * with `retry-after` set to the next UTC midnight. `suspended` is the same 403 the auth step gives a
+ * suspended account, so a client sees one shape for "this account is switched off".
+ */
+export async function unmeteredCeilingRefusal(
+  ctx: Ctx,
+  account: { id: string; plan_id: string; unmetered_reset_at?: string | null },
+): Promise<Response | null> {
+  const decision = await checkUnmeteredCeiling({ store: ctx.store, env: ctx.env, account, now: ctx.now });
+  if (decision.outcome === "ok") return null;
+  if (decision.outcome === "suspended") {
+    return errorResponse(ctx.requestId, "forbidden", "This account is suspended.");
+  }
+  return errorResponse(
+    ctx.requestId,
+    "unmetered_limit",
+    "This account reached today's limit of requests the service could not price. It lifts at the next UTC midnight.",
+    { unmetered_ceiling: decision.ceiling },
+    { "retry-after": String(decision.retryAfterSeconds) },
+  );
 }

@@ -26,7 +26,7 @@ import { entitlesTier, planFromRow } from "../plans";
 import { admitInFlight, releaseHold, takeInflight, VOICE_HOLD_SEC } from "../inflight";
 import { checkRateLimit, inferenceBucket } from "../rate-limit";
 import { requireHandoffSecret, signSttHandoff, STT_HANDOFF_TTL_SEC } from "../stt-handoff";
-import { authFailureResponse, requireCaller, type Ctx } from "./shared";
+import { authFailureResponse, requireCaller, unmeteredCeilingRefusal, type Ctx } from "./shared";
 
 export { STT_WS_PROTOCOL, STT_TICKET_PREFIX, STT_TICKET_TTL_SEC };
 
@@ -315,6 +315,10 @@ export async function handleSttStreamUpgrade(ctx: Ctx, request: Request): Promis
       { "retry-after": String(rate.retryAfterSeconds) },
     );
   }
+
+  // The unmetered ceiling (prism-control-plane#148). Counted from the ledger; trial accounts only.
+  const ceilingRefusal = await unmeteredCeilingRefusal(ctx, account);
+  if (ceilingRefusal) return ceilingRefusal;
 
   const bounds = periodBounds(ctx.now);
   const periodBefore = await ctx.store.getPeriod(account.id, bounds.key);

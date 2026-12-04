@@ -165,7 +165,7 @@ describe("a live run", () => {
       delta_micro_usd: 500,
       direction: "spend",
       applied_micro_usd: 500,
-      idempotency_key: "aig:log_1",
+      idempotency_key: "aig:req:req_1",
     });
     // The ORIGINAL LEDGER ROW IS UNTOUCHED. The drift is the finding; overwriting it destroys the evidence.
     expect(store.events[0].micro_usd).toBe(1000);
@@ -187,7 +187,7 @@ describe("a live run", () => {
     expect(account?.spent_micro_usd).toBe(1000);
     expect(account?.credit_micro_usd).toBe(1_000_600);
     // The grant lands in the same audit table every other top-up does, under the namespaced key.
-    expect(store.grants.get("aig:log_1")).toEqual({ account_id: "acct_1", micro_usd: 600 });
+    expect(store.grants.get("aig:req:req_1")).toEqual({ account_id: "acct_1", micro_usd: 600 });
     expect(result.report.totals.credit_micro_usd).toBe(600);
   });
 
@@ -243,32 +243,39 @@ describe("a live run", () => {
 
 describe("what a run refuses to act on", () => {
   it("counts every skip reason separately and only flags the alarming ones", async () => {
-    const store = await storeWithLedger();
+    const store = await storeWithLedger([{}, {}, {}, {}]);
     const source = new FakeLogSource({
       rows: [
         logRow({ id: "log_a", createdAt: SETTLED, requestId: null }),
         logRow({ id: "log_b", createdAt: SETTLED, requestId: "req_1", cached: true }),
-        logRow({ id: "log_c", createdAt: SETTLED, requestId: "req_1", costMicroUsd: null }),
+        logRow({ id: "log_c", createdAt: SETTLED, requestId: "req_2", costMicroUsd: null }),
         logRow({ id: "log_d", createdAt: SETTLED, requestId: "req_absent", costMicroUsd: 900 }),
-        logRow({ id: "log_e", createdAt: SETTLED, requestId: "req_1", costMicroUsd: 900, accountId: "acct_9" }),
+        logRow({ id: "log_e", createdAt: SETTLED, requestId: "req_3", costMicroUsd: 900, accountId: "acct_9" }),
+        logRow({ id: "log_f", createdAt: SETTLED, requestId: "req_4", costMicroUsd: 0 }),
       ],
     });
     const result = await run(store, source, { dryRun: false });
     if (!result.ok) throw new Error("expected a report");
 
     expect(result.report.totals).toMatchObject({
-      rows: 5,
+      rows: 6,
       skipped_no_request_id: 1,
       skipped_cached: 1,
       skipped_unknown_cost: 1,
+      skipped_zero_cost: 1,
       skipped_no_ledger_row: 1,
       skipped_account_mismatch: 1,
     });
     // Nothing moved on any of them.
     expect(store.adjustments).toHaveLength(0);
-    expect(store.accounts.get("acct_1")?.spent_micro_usd).toBe(1000);
-    // The two that need a human are carried out as findings; the three benign ones are not.
-    expect(result.report.findings.map((f) => f.kind).sort()).toEqual(["account_mismatch", "no_ledger_row"]);
+    // Four seeded ledger rows of 1000 each, and not one micro-USD more.
+    expect(store.accounts.get("acct_1")?.spent_micro_usd).toBe(4000);
+    // The three that need a human are carried out as findings; the three benign ones are not.
+    expect(result.report.findings.map((f) => f.kind).sort()).toEqual([
+      "account_mismatch",
+      "no_ledger_row",
+      "zero_cost",
+    ]);
     // req_1 is NOT an unmatched ledger row, even though nothing was trued up against it. The reverse check
     // asks whether the gateway recorded the request at all, which the cached and unknown-cost rows prove
     // it did. Conflating "not reconciled" with "never happened" would fire on every benign skip.
@@ -297,20 +304,24 @@ describe("what a run refuses to act on", () => {
   it("holds back a row that is newer than the settling window", async () => {
     // Cloudflare's filter is a lower bound only, so a page can contain rows newer than the settled
     // instant. Truing one up before its cost figure is necessarily final is the thing SETTLE_MS prevents.
-    const store = await storeWithLedger();
+    const store = await storeWithLedger([{}, {}]);
     const source = new FakeLogSource({
       rows: [
+        logRow({ id: "log_0", createdAt: "2026-08-05T09:00:00.000Z", requestId: "req_2", costMicroUsd: 1000 }),
         logRow({ id: "log_1", createdAt: SETTLED, requestId: "req_1", costMicroUsd: 1500 }),
-        logRow({ id: "log_2", createdAt: "2026-08-05T11:59:00.000Z", requestId: "req_1", costMicroUsd: 9000 }),
+        logRow({ id: "log_2", createdAt: "2026-08-05T11:59:00.000Z", requestId: "req_3", costMicroUsd: 9000 }),
       ],
     });
     const result = await run(store, source, { dryRun: false });
     if (!result.ok) throw new Error("expected a report");
 
+    // log_1 is the trailing SETTLED request, so it is held back whole with the unsettled log_2 behind it
+    // (it might have a second gateway row past the edge). Only log_0 is decided.
     expect(result.report.totals.rows).toBe(1);
     expect(result.report.truncated).toBe(true);
-    // The watermark stops at the last SETTLED row, so the held-back row is inside the next run's window.
-    expect(store.reconcileState.get("prism-proxy")?.watermark).toBe(SETTLED);
+    // The watermark stays strictly before the earliest held row, so every held row is inside the next
+    // run's window.
+    expect(store.reconcileState.get("prism-proxy")?.watermark).toBe("2026-08-05T09:00:00.000Z");
   });
 
   it("reports unreadable rows as a finding rather than as an empty page", async () => {
@@ -344,11 +355,11 @@ describe("paging and the row cap", () => {
       logRow({
         id: `log_${i}`,
         createdAt: new Date(Date.parse(SETTLED) + i * 1000).toISOString(),
-        requestId: "req_1",
+        requestId: `req_${i + 1}`,
         costMicroUsd: 1000,
       }),
     );
-    const store = await storeWithLedger();
+    const store = await storeWithLedger([{}, {}, {}, {}, {}]);
     const source = new FakeLogSource({ rows });
     const result = await run(store, source, { dryRun: false, perPage: 2 });
     if (!result.ok) throw new Error("expected a report");
@@ -364,23 +375,25 @@ describe("paging and the row cap", () => {
       logRow({
         id: `log_${i}`,
         createdAt: new Date(Date.parse(SETTLED) + i * 1000).toISOString(),
-        requestId: "req_1",
+        requestId: `req_${i + 1}`,
         costMicroUsd: 1000,
       }),
     );
-    const store = await storeWithLedger();
+    const store = await storeWithLedger([{}, {}, {}, {}, {}, {}]);
     const source = new FakeLogSource({ rows });
     const first = await run(store, source, { dryRun: false, maxRows: 4, perPage: 2 });
     if (!first.ok) throw new Error("expected a report");
     expect(first.report.truncated).toBe(true);
-    expect(first.report.totals.rows).toBe(4);
+    // The 4th request is HELD BACK: it is the tail of a capped batch and might have more gateway rows
+    // past the cap, so it is not trued up from part of them (S1-13).
+    expect(first.report.totals.rows).toBe(3);
     // A capped run MAKES PROGRESS: the watermark is at the newest row it actually looked at, so the next
     // run continues rather than redoing the same prefix forever.
-    expect(store.reconcileState.get("prism-proxy")?.watermark).toBe(rows[3].createdAt);
+    expect(store.reconcileState.get("prism-proxy")?.watermark).toBe(rows[2].createdAt);
 
     const second = await run(store, source, { dryRun: false, maxRows: 4, perPage: 2 });
     if (!second.ok) throw new Error("expected a report");
-    expect(second.report.totals.rows).toBe(2);
+    expect(second.report.totals.rows).toBe(3);
     expect(second.report.truncated).toBe(false);
   });
 });

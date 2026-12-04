@@ -21,8 +21,10 @@ import { MAX_PER_PAGE, type GatewayLogRow, type GatewayLogSource } from "./aig-l
 import {
   MAX_ROWS_PER_RUN,
   SETTLE_MS,
-  adjustmentIdempotencyKey,
+  aggregateGatewayRows,
   decideAdjustment,
+  holdBackTrailingGroup,
+  requestAdjustmentIdempotencyKey,
   nextWatermark,
   tally,
   type LedgerEstimate,
@@ -46,7 +48,7 @@ export const DRIFT_ALERT_RATIO = 0.05;
 
 /** One thing an operator should look at, carried out of the run rather than left in a log line. */
 export interface ReconcileFinding {
-  kind: "no_ledger_row" | "account_mismatch" | "unmatched_ledger_row" | "malformed_rows";
+  kind: "no_ledger_row" | "account_mismatch" | "zero_cost" | "unmatched_ledger_row" | "malformed_rows";
   detail: string;
 }
 
@@ -74,6 +76,8 @@ export interface ReconcileReport {
   truncated: boolean;
   /** Rows the API returned that could not be parsed. Counted, never silently dropped. */
   malformed_rows: number;
+  /** Gateway rows read and decided on. `totals.rows` counts REQUESTS: rows of one request id are summed. */
+  gateway_rows: number;
   /** True-ups this run actually wrote. Always 0 on a dry run. */
   applied: number;
   /** True-ups a previous run had already written. Idempotency working, not an error. */
@@ -177,14 +181,20 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
   const decisions: ReconcileDecision[] = [];
   const findings: ReconcileFinding[] = [];
   const seenRequestIds = new Set<string>();
+  let collected: GatewayLogRow[] = [];
   let malformed = 0;
   let pages = 0;
   let truncated = false;
+  let truncatedBy: "cap" | "settle" | null = null;
   let applied = 0;
   let alreadyApplied = 0;
+  let lateAfterSettled = 0;
   let newestProcessed: string | null = null;
   let lastLogId: string | null = null;
 
+  // PHASE 1: READ. Collect the rows first and decide nothing, because a request's gateway rows must be
+  // SUMMED before any of them is compared with the ledger charge (S1-13). Deciding row by row, as this
+  // loop used to, credited the whole charge once per row.
   for (let page = 1; ; page += 1) {
     let batch;
     try {
@@ -204,58 +214,123 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
       // true it up before its cost figure is necessarily final.
       if (Date.parse(log.createdAt) > nowMs - SETTLE_MS) {
         truncated = true;
+        truncatedBy = "settle";
         break;
       }
-      if (decisions.length >= maxRows) {
+      if (collected.length >= maxRows) {
         truncated = true;
+        truncatedBy = "cap";
         break;
       }
-
-      const event = needsLedgerLookup(log)
-        ? await args.store.getUsageEventByRequestId(log.requestId as string)
-        : null;
-      const outcome = decideAdjustment(log, event ? ledgerEstimate(event) : null);
-      decisions.push({ log, outcome });
-      if (log.requestId) seenRequestIds.add(log.requestId);
-      newestProcessed = log.createdAt;
-      lastLogId = log.id;
-
-      if (outcome.outcome === "skipped") {
-        if (outcome.reason === "no_ledger_row" || outcome.reason === "account_mismatch") {
-          findings.push({ kind: outcome.reason, detail: outcome.detail });
-        }
-        continue;
-      }
-      if (outcome.outcome !== "adjust" || args.dryRun) continue;
-
-      const row: UsageAdjustmentRow = {
-        id: args.newId(),
-        account_id: outcome.event.account_id,
-        usage_event_id: outcome.event.id,
-        request_id: outcome.event.request_id,
-        gateway_log_id: log.id,
-        // THE LEDGER ROW'S PERIOD, not the current month. A true-up for a request made on the 31st can
-        // land on the 1st, and putting it in the new month would move money out of the month whose
-        // rollup it corrects, leaving both months wrong.
-        period_key: outcome.event.period_key,
-        model_id: log.model ?? outcome.event.model_id,
-        estimate_micro_usd: outcome.estimateMicroUsd,
-        gateway_micro_usd: outcome.gatewayMicroUsd,
-        delta_micro_usd: outcome.deltaMicroUsd,
-        direction: outcome.direction,
-        applied_micro_usd: outcome.appliedMicroUsd,
-        idempotency_key: adjustmentIdempotencyKey(log.id),
-        note: `ai gateway true-up: estimate ${outcome.estimateMicroUsd}, billed ${outcome.gatewayMicroUsd} micro-USD`,
-      };
-      const result = await args.store.applyUsageAdjustment(row);
-      if (result.applied) applied += 1;
-      else alreadyApplied += 1;
+      collected.push(log);
     }
 
     if (truncated) break;
     // A short page is the end of the feed. Cloudflare returns a full page while more remain, so this is
     // the termination condition rather than a `total_count` comparison that a concurrent write can move.
     if (batch.rows.length + batch.malformed < perPage) break;
+  }
+
+  // A run that stopped early must not true up the last request from part of its rows.
+  let heldBackFromMs: number | null = null;
+  if (truncated) {
+    const before = collected;
+    collected = holdBackTrailingGroup(before, { allowEmpty: truncatedBy === "settle" });
+    const kept = new Set(collected);
+    for (const r of before) {
+      if (kept.has(r)) continue;
+      const ms = Date.parse(r.createdAt);
+      if (heldBackFromMs === null || ms < heldBackFromMs) heldBackFromMs = ms;
+    }
+  }
+
+  // PHASE 2: GROUP BY REQUEST ID, in first-seen order. A row with no request id stays alone (it is
+  // refused as no_request_id and needs no join).
+  const groups: GatewayLogRow[][] = [];
+  const byRequest = new Map<string, GatewayLogRow[]>();
+  for (const log of collected) {
+    if (log.requestId === null) {
+      groups.push([log]);
+      continue;
+    }
+    const existing = byRequest.get(log.requestId);
+    if (existing) existing.push(log);
+    else {
+      const fresh = [log];
+      byRequest.set(log.requestId, fresh);
+      groups.push(fresh);
+    }
+  }
+  if (collected.length > 0) {
+    const last = collected[collected.length - 1]!;
+    newestProcessed = last.createdAt;
+    lastLogId = last.id;
+  }
+
+  // PHASE 3: DECIDE AND APPLY, one decision per request.
+  for (const group of groups) {
+    const log = aggregateGatewayRows(group);
+    const event = needsLedgerLookup(log)
+      ? await args.store.getUsageEventByRequestId(log.requestId as string)
+      : null;
+    const outcome = decideAdjustment(log, event ? ledgerEstimate(event) : null);
+    decisions.push({ log, outcome });
+    if (log.requestId) seenRequestIds.add(log.requestId);
+
+    if (outcome.outcome === "skipped") {
+      if (
+        outcome.reason === "no_ledger_row" ||
+        outcome.reason === "account_mismatch" ||
+        outcome.reason === "zero_cost"
+      ) {
+        findings.push({ kind: outcome.reason, detail: outcome.detail });
+      }
+      continue;
+    }
+    if (outcome.outcome !== "adjust" || args.dryRun) continue;
+
+    // AT MOST ONE TRUE-UP PER REQUEST ID, whatever key an earlier run used. An older run keyed per
+    // gateway row; the request-level key below does not collide with those, so the request id itself is
+    // checked too.
+    if ((await args.store.countUsageAdjustmentsForRequest(outcome.event.request_id)) > 0) {
+      alreadyApplied += 1;
+      lateAfterSettled += 1;
+      continue;
+    }
+
+    const row: UsageAdjustmentRow = {
+      id: args.newId(),
+      account_id: outcome.event.account_id,
+      usage_event_id: outcome.event.id,
+      request_id: outcome.event.request_id,
+      gateway_log_id: log.id,
+      // THE LEDGER ROW'S PERIOD, not the current month. A true-up for a request made on the 31st can
+      // land on the 1st, and putting it in the new month would move money out of the month whose
+      // rollup it corrects, leaving both months wrong.
+      period_key: outcome.event.period_key,
+      model_id: log.model ?? outcome.event.model_id,
+      estimate_micro_usd: outcome.estimateMicroUsd,
+      gateway_micro_usd: outcome.gatewayMicroUsd,
+      delta_micro_usd: outcome.deltaMicroUsd,
+      direction: outcome.direction,
+      applied_micro_usd: outcome.appliedMicroUsd,
+      idempotency_key: requestAdjustmentIdempotencyKey(outcome.event.request_id),
+      note:
+        `ai gateway true-up: estimate ${outcome.estimateMicroUsd}, billed ${outcome.gatewayMicroUsd} micro-USD` +
+        (group.length > 1 ? ` (sum of ${group.length} gateway rows)` : ""),
+    };
+    const result = await args.store.applyUsageAdjustment(row);
+    if (result.applied) applied += 1;
+    else alreadyApplied += 1;
+  }
+
+  // A request that already carries a true-up and shows up again (a late row, or an older run's key) is
+  // skipped, and the count is logged so the skip is never silent (ernst N1). Counts only.
+  if (lateAfterSettled > 0) {
+    console.warn("reconcile skipped rows for requests already settled", {
+      event: "reconcile.late_row_skipped",
+      count: lateAfterSettled,
+    });
   }
 
   if (malformed > 0) {
@@ -269,7 +344,7 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
   }
 
   const totals = tally(decisions);
-  const advance = nextWatermark({ current: floor, newestProcessed, nowMs });
+  const advance = nextWatermark({ current: floor, newestProcessed, nowMs, heldBackFromMs });
 
   // THE REVERSE CHECK, and it runs on a dry run too: it moves no money, and being able to see the
   // finding without authorising a write is most of its value. Bounded by MAX_REVERSE_CHECK_ROWS because
@@ -330,6 +405,7 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
     pages,
     truncated,
     malformed_rows: malformed,
+    gateway_rows: collected.length,
     applied,
     already_applied: alreadyApplied,
     totals,
@@ -388,6 +464,8 @@ function emitRunLog(report: ReconcileReport): void {
     skipped_no_request_id: report.totals.skipped_no_request_id,
     skipped_cached: report.totals.skipped_cached,
     skipped_unknown_cost: report.totals.skipped_unknown_cost,
+    skipped_zero_cost: report.totals.skipped_zero_cost,
+    gateway_rows: report.gateway_rows,
     skipped_no_ledger_row: report.totals.skipped_no_ledger_row,
     skipped_account_mismatch: report.totals.skipped_account_mismatch,
     unmatched_ledger_rows: report.unmatched_ledger_rows.length,
@@ -400,6 +478,7 @@ function emitRunLog(report: ReconcileReport): void {
   const alarming =
     report.totals.skipped_no_ledger_row +
     report.totals.skipped_account_mismatch +
+    report.totals.skipped_zero_cost +
     report.unmatched_ledger_rows.length;
   if (alarming === 0 && !report.drift_alert) return;
   console.error("reconcile needs attention", {
@@ -410,6 +489,7 @@ function emitRunLog(report: ReconcileReport): void {
     drift_ratio: report.drift_ratio,
     unrecorded_spend_rows: report.totals.skipped_no_ledger_row,
     account_mismatch_rows: report.totals.skipped_account_mismatch,
+    zero_cost_rows: report.totals.skipped_zero_cost,
     unmatched_ledger_rows: report.unmatched_ledger_rows.length,
     findings: report.findings.map((f) => f.kind),
   });

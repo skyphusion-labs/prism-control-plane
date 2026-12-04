@@ -152,6 +152,7 @@ All paths are relative to the deployment origin. All request and response bodies
 | POST | `/v1/stt/sessions` | client key | Mint a single-use short-lived STT ticket (browser WS auth). |
 | GET/WS | `/v1/stt/stream` | client key or STT ticket | Live voice STT (Deepgram Flux). WebSocket upgrade. |
 | POST | `/admin/catalog/refresh` | admin | Pull chat token rates from AI Gateway `compat/models` into `model_prices`. Dry-run default. |
+| POST | `/admin/accounts/{id}/unsuspend` | admin | Lift a suspension, clear its reason, and reset the unmetered ceiling count to now. Idempotent. `404` for an unknown account. |
 
 ### `POST /admin/catalog/refresh`
 
@@ -466,6 +467,7 @@ Some codes add fields; a client MUST tolerate extra fields.
 | 404 | `model_not_found` | No | Model is not in the catalog at all. Refresh `/v1/models`. |
 | 409 | `model_unpriced` | No | The model is real and entitled, but has no rate on our side. Refresh `/v1/models` and respect `spendable`. It becomes usable the moment a price is set, so do NOT drop it from the picker permanently. |
 | 413 | `payload_too_large` | No | Request body over the cap. Trim history. |
+| 429 | `unmetered_limit` | Yes, after `retry-after` (next UTC midnight) | A trial account reached today's limit of requests the service could not price. Do not retry on a short timer. Carries `unmetered_ceiling`. |
 | 429 | `rate_limited` | Yes, after `retry-after` | Back off. `retry-after` is seconds. Also sent when the account already has its cap of requests and jobs in flight; that refusal carries `in_flight_cap`. |
 | 500 | `internal` | Once, with jitter | Report `request_id`. |
 | 501 | `not_implemented` | No | Feature declared in v1 but not shipped on this deployment. |
@@ -1054,9 +1056,37 @@ transcription, video, music, live voice):
   bound on the tokens it costs. An inline image is held at a fixed worst case per image
   (`TRIAL_IMAGE_HOLD_MICRO_USD`).
 
-**Unmetered requests.** A trial account that records more than `UNMETERED_DAILY_CEILING`
-unmetered requests in a UTC day (recommended 5) is suspended (`suspended_at` set, with a reason).
-The deployment-wide unmetered count is an operator alert.
+**Unmetered requests.** Built in skyphusion-labs/prism-control-plane#148. The rules, in the order
+they act:
+
+- The count comes from the ledger (`usage_events`) inside the gate. There is no second counter.
+- Provider-side failures do not count: `upstream_error`, `timeout`, `provider_failed`, a chat
+  timeout, and a stream that broke. They are stored as `unmetered_class = provider`. Everything else
+  the plane could not price counts (`counted`). An unknown reason counts.
+- The ceiling is `UNMETERED_DAILY_CEILING` counted requests per UTC day (default 5). It applies to
+  accounts on the plan named by `TRIAL_PLAN_ID` (default `trial`) and never to an account that holds
+  purchased or operator credit.
+- **First step: a lockout to the end of the UTC day.** `429 unmetered_limit` with `retry-after` set
+  to the next UTC midnight. It needs no operator. A lockout costs an honest user at most the rest of
+  one day; a suspension closes every route and needs an operator.
+- **Suspension on repeat.** An account that reaches the ceiling on a second UTC day inside 7 days is
+  suspended: `suspended_at` and `suspended_reason = unmetered_ceiling_repeat` are set. The answer is
+  the usual `403 forbidden`.
+- **Suspension pauses** while the count of `counted` unmetered rows from OTHER accounts is at or above
+  `UNMETERED_ALERT_PER_HOUR` (default 20) for the last hour, so an incident cannot suspend the user
+  base. Provider-class rows do not hold it, and the account being judged is left out, so one account
+  cannot keep suspension off for everyone. The lockout still applies during the pause.
+- An operator lifts it with `POST /admin/accounts/{id}/unsuspend`. It clears the reason and resets
+  the count to that moment, so the next request does not suspend the account again.
+- **The alert** is a log line with counts only: `event: unmetered.alert` at error level when the
+  last hour is at or above the line, `unmetered.count` at info level otherwise. The cron tick writes
+  it and nothing else does: `GET /health/deep` is public, so it returns no unmetered counts and never
+  writes the alert line. An alert rule should match `unmetered.alert`, `unmetered.check_failed` (the
+  ceiling failed open) and `unmetered.count_failed`. An alert failure never fails a request.
+- **Limits.** The check fails open: if the ledger cannot be read, the request is admitted and the
+  failure is logged at error level (`unmetered.check_failed`). The ceiling is per account, and accounts
+  are free until the Sprint 2 signup controls land, so it is not the global control; the trial stop
+  switch is. A reconcile run that is not live means unmetered requests stay free.
 
 ### Launch gates
 
@@ -1064,8 +1094,16 @@ The deployment-wide unmetered count is an operator alert.
 reports which one does not:
 
 1. `SIGNUP_ENABLED` is `true`. The default is off.
-2. Scheduled reconcile is live (`RECONCILE_CRON_LIVE=true`). Without it, an unmetered request is
-   free service on every trial account (skyphusion-labs/prism-control-plane#148).
+2. Scheduled reconcile is live AND working (skyphusion-labs/prism-control-plane#148). The flag
+   `RECONCILE_CRON_LIVE=true` is not enough. A live run must be recorded within 3 hours, and the
+   watermark must be no more than 2 h 15 min behind. Both come from `reconcile_state`, which only a
+   live run writes. `GET /health/deep` reports the verdict under `launch_gates.reconcile` (`ok`,
+   `reasons`, `last_live_run_age_seconds`, `watermark_lag_seconds`) and does not turn readiness red
+   for it. A run reads at most 2000 gateway rows; above 2000 rows per hour on the hourly cron the
+   watermark falls behind and this gate fails. A skipped tick and a failed run log at error level.
+   First live run: the first live run starts at the dry-run watermark. Before the flip, read one dry
+   report that covers the whole window to be reconciled (up to 7 days), and read its `zero_cost`
+   and `skipped_*` counts. A live run cannot be undone by this plane.
 3. The HMAC secret, the nonce store, and the verifier secrets for the door are present.
 4. `SIGNUP_ATTEST_MODE` is not set on a deployment where `ENVIRONMENT` is not exactly `lab`.
 

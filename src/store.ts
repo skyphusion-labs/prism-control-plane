@@ -33,6 +33,10 @@ export interface AccountRow {
   label: string | null;
   created_at: string;
   suspended_at: string | null;
+  /** Why `suspended_at` is set. A fixed word. Null when not suspended. Migration 0013. */
+  suspended_reason: string | null;
+  /** An operator reset: the unmetered ceiling counts only rows at or after this. Migration 0013. */
+  unmetered_reset_at: string | null;
   /** Total prepaid credit granted, ever. Monotonic. See balance.ts. */
   credit_micro_usd: number;
   /** Total metered spend recorded, ever. Monotonic. */
@@ -267,6 +271,33 @@ export interface ControlPlaneStore {
   revokeClient(clientId: string): Promise<boolean>;
 
   /**
+   * Suspend an account, with a reason. Idempotent: returns false when it was already suspended, and
+   * never overwrites the first reason or time.
+   */
+  suspendAccount(accountId: string, reason: string, atIso: string): Promise<boolean>;
+  /**
+   * Operator reset: lift a suspension, clear its reason, and stamp `unmetered_reset_at` so the ceiling
+   * starts counting again from `atIso`. Returns true when the account WAS suspended; the reset applies
+   * either way (it also clears a day's lockout). Unknown account: false, nothing written.
+   */
+  unsuspendAccount(accountId: string, atIso: string): Promise<boolean>;
+
+  /**
+   * Unmetered rows of class `counted` for one account since an instant. The ceiling counts these and
+   * nothing else: provider-side failures are not counted (src/unmetered.ts).
+   */
+  countUnmeteredForAccount(args: { accountId: string; sinceIso: string }): Promise<number>;
+  /** UTC days since an instant on which one account's counted unmetered rows reached `ceiling`. */
+  countCeilingDays(args: { accountId: string; sinceIso: string; ceiling: number }): Promise<number>;
+  /** All unmetered rows in the deployment since an instant, and how many were class `counted`. */
+  countUnmeteredDeployment(args: { sinceIso: string; excludeAccountId?: string }): Promise<{ total: number; counted: number }>;
+  /**
+   * Whether the account holds purchased or operator credit: any credit grant whose key is not the
+   * opening `signup:` grant, a reconcile `aig:` true-up, or a `trial:` grant.
+   */
+  hasPurchasedCredit(accountId: string): Promise<boolean>;
+
+  /**
    * Redeem an enrollment token, returning the account it was scoped to, or null.
    *
    * MUST be single-use by a conditional write (an UPDATE guarded on consumed_at IS NULL), never a read
@@ -331,6 +362,12 @@ export interface ControlPlaneStore {
    * make the two unreconcilable, which is the state migration 0002 exists to prevent.
    */
   applyUsageAdjustment(row: UsageAdjustmentRow): Promise<{ applied: boolean }>;
+
+  /**
+   * How many true-ups already exist for one request id, under ANY idempotency key. Reconcile applies at
+   * most one per request, and an earlier run may have keyed per gateway row.
+   */
+  countUsageAdjustmentsForRequest(requestId: string): Promise<number>;
 
   /** Reconciliation's watermark for one gateway, or null when it has never run. */
   getReconcileState(gatewayId: string): Promise<ReconcileStateRow | null>;

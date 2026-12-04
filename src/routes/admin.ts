@@ -394,6 +394,39 @@ export async function handleRevokeClient(
 }
 
 /**
+ * POST /admin/accounts/:id/unsuspend -- lift a suspension and reset the unmetered ceiling.
+ *
+ * The CLEAR half of `suspended_at`, which the unmetered ceiling (src/unmetered.ts) now SETS. Operator
+ * only. Idempotent: a second call reports `was_suspended: false`. It stamps `unmetered_reset_at`, so the
+ * ceiling counts from now; without that the next request would see the old ceiling days and suspend the
+ * account again. It never touches credit, plan or keys. Unknown account is 404.
+ */
+export async function handleUnsuspendAccount(
+  ctx: Ctx,
+  request: Request,
+  accountId: string,
+): Promise<Response> {
+  const gate = await requireOperator(ctx, request);
+  if (!gate.ok) return gate.response;
+
+  const account = await ctx.store.getAccount(accountId);
+  if (!account) return errorResponse(ctx.requestId, "not_found", "No such account.");
+  const previousReason = account.suspended_reason;
+  const wasSuspended = await ctx.store.unsuspendAccount(accountId, ctx.now.toISOString());
+  console.info("account unsuspended", {
+    event: "account.unsuspended",
+    account_id: accountId,
+    was_suspended: wasSuspended,
+    previous_reason: previousReason,
+  });
+  return jsonResponse(ctx.requestId, {
+    account_id: accountId,
+    was_suspended: wasSuspended,
+    previous_reason: previousReason,
+  });
+}
+
+/**
  * POST /admin/plans -- create or replace a plan row.
  *
  * The only way product numbers enter the system without a migration. Idempotent on `id`: a second call

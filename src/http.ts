@@ -26,6 +26,7 @@ export type ErrorCode =
   | "payload_too_large"
   | "rate_limited"
   | "quota_exhausted"
+  | "unmetered_limit"
   | "not_implemented"
   | "upstream_error"
   | "upstream_timeout"
@@ -70,6 +71,10 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   payload_too_large: 413,
   rate_limited: 429,
   quota_exhausted: 402,
+  // A trial account reached its daily ceiling of requests the plane could not price. Temporal: it lifts
+  // at the next UTC midnight (retry-after says when). Distinct from rate_limited so a client does not
+  // retry on a short timer.
+  unmetered_limit: 429,
   not_implemented: 501,
   upstream_error: 502,
   upstream_timeout: 504,

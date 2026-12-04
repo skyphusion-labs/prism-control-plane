@@ -221,9 +221,10 @@ describe("tally", () => {
         log: logRow({ id: "h", createdAt: AT }),
         outcome: { outcome: "skipped", reason: "account_mismatch", detail: "" },
       },
+      { log: logRow({ id: "i", createdAt: AT }), outcome: { outcome: "skipped", reason: "zero_cost", detail: "" } },
     ];
     expect(tally(decisions)).toEqual({
-      rows: 8,
+      rows: 9,
       in_agreement: 1,
       adjusted_spend: 1,
       adjusted_credit: 1,
@@ -232,6 +233,7 @@ describe("tally", () => {
       skipped_no_request_id: 1,
       skipped_cached: 1,
       skipped_unknown_cost: 1,
+      skipped_zero_cost: 1,
       skipped_no_ledger_row: 1,
       skipped_account_mismatch: 1,
     });

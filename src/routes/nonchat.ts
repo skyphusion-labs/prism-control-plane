@@ -47,7 +47,7 @@ import {
 } from "../media";
 import { waitForMediaObject } from "./media";
 import { jobToWire, wantsAsync } from "./jobs";
-import { requireCaller, type Ctx } from "./shared";
+import { requireCaller, unmeteredCeilingRefusal, type Ctx } from "./shared";
 
 /** Audio / multimodal JSON. 4 MiB matches the LLaVA image decode cap (audit: lower than 6 MiB). */
 const NONCHAT_MAX_BODY = 4 * 1024 * 1024;
@@ -120,6 +120,10 @@ async function gateNonChat(
       ),
     };
   }
+
+  // The unmetered ceiling (prism-control-plane#148). Counted from the ledger; trial accounts only.
+  const ceilingRefusal = await unmeteredCeilingRefusal(ctx, account);
+  if (ceilingRefusal) return { ok: false, response: ceilingRefusal };
 
   const raw = (body.value ?? {}) as Record<string, unknown>;
   const modelId = requireString(raw, "model");
