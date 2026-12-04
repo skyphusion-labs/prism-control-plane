@@ -14,7 +14,7 @@
 
 import { constantTimeEqual, newId, randomSecret, sha256Hex } from "../crypto";
 import { bearerFromRequest } from "../auth";
-import { findModel } from "../catalog";
+import { findModel, METER_UNITS, type MeterUnit } from "../catalog";
 import { errorResponse, jsonResponse, readJsonBody } from "../http";
 import { parseTiers, planFromRow, publicPlan } from "../plans";
 import type { Ctx } from "./shared";
@@ -223,6 +223,7 @@ export async function handleSetModelPrice(ctx: Ctx, request: Request): Promise<R
   }
 
   let unitMicro: number | null = null;
+  let unitName: MeterUnit | null = null;
   if (hasUnit) {
     if (!Number.isInteger(raw.unit_micro_usd) || (raw.unit_micro_usd as number) < 0) {
       return errorResponse(
@@ -232,6 +233,25 @@ export async function handleSetModelPrice(ctx: Ctx, request: Request): Promise<R
       );
     }
     unitMicro = raw.unit_micro_usd as number;
+    // The unit is REQUIRED and must be the catalog's unit for this model (prism-control-plane#150).
+    // A bare number is how a per-request rate got read as per-second.
+    const catalogEntry = findModel(raw.model_id)!;
+    const expected = catalogEntry.unitPrice?.unit ?? (catalogEntry.modality === "video" ? "second" : null);
+    if (typeof raw.unit !== "string" || !METER_UNITS.includes(raw.unit as MeterUnit)) {
+      return errorResponse(
+        ctx.requestId,
+        "invalid_request",
+        `"unit" is required with unit_micro_usd and must be one of: ${METER_UNITS.join(", ")}.`,
+      );
+    }
+    if (expected !== null && raw.unit !== expected) {
+      return errorResponse(
+        ctx.requestId,
+        "invalid_request",
+        `Model "${raw.model_id}" is priced per ${expected}; "unit" ${raw.unit} does not match.`,
+      );
+    }
+    unitName = raw.unit as MeterUnit;
   }
 
   await ctx.store.putModelPrice({
@@ -239,6 +259,7 @@ export async function handleSetModelPrice(ctx: Ctx, request: Request): Promise<R
     input_micro_usd_per_mtok: input,
     output_micro_usd_per_mtok: output,
     unit_micro_usd: unitMicro,
+    unit_micro_usd_unit: unitName,
     // Stamped from the request clock, not supplied by the caller: `priced_at` answers "when was this rate
     // decided", and a caller-chosen date could backdate a rate change.
     priced_at: ctx.now.toISOString().slice(0, 10),
@@ -251,6 +272,7 @@ export async function handleSetModelPrice(ctx: Ctx, request: Request): Promise<R
     input_micro_usd_per_mtok: input,
     output_micro_usd_per_mtok: output,
     unit_micro_usd: unitMicro,
+    unit: unitName,
     modality: entry.modality,
     spendable: true,
   });

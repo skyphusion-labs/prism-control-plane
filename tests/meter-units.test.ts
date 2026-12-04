@@ -32,6 +32,7 @@ describe("resolveUnitPrice", () => {
       input_micro_usd_per_mtok: 0,
       output_micro_usd_per_mtok: 0,
       unit_micro_usd: 999,
+      unit_micro_usd_unit: "request",
       priced_at: "2026-08-05",
       note: null,
     });

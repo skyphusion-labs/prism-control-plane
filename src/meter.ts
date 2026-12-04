@@ -221,10 +221,17 @@ export function resolveUnitPrice(
   if (override && override.unit_micro_usd !== null && override.unit_micro_usd !== undefined) {
     const micro = override.unit_micro_usd;
     if (!Number.isInteger(micro) || micro < 0) return null;
-    const base = entry.unitPrice;
+    // THE OVERRIDE CARRIES ITS OWN UNIT, AND A MISMATCH IS REFUSED (prism-control-plane#150, S1-10).
+    // The old code took the unit from the catalog, so when video moved from "request" to "second" an
+    // old per-request override would have been read as per second: 5 to 15 times the charge. A null
+    // unit (a legacy row) is refused the same way. Refusing returns null, which the door answers as
+    // model_unpriced; falling back to the catalog rate instead would hide a stale override.
+    const catalogUnit =
+      entry.unitPrice?.unit ?? (entry.modality === "video" ? "second" : override.unit_micro_usd_unit);
+    if (!override.unit_micro_usd_unit || override.unit_micro_usd_unit !== catalogUnit) return null;
     return {
       microUsdPerUnit: micro,
-      unit: base?.unit ?? "request",
+      unit: override.unit_micro_usd_unit,
       pricedAt: override.priced_at,
     };
   }

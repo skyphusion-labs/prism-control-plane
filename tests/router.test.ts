@@ -837,6 +837,7 @@ describe("POST /v1/chat/completions", () => {
       input_micro_usd_per_mtok: 3_000_000,
       output_micro_usd_per_mtok: 15_000_000,
       unit_micro_usd: null,
+      unit_micro_usd_unit: null,
       priced_at: "2026-08-04",
       note: null,
     });
@@ -876,7 +877,7 @@ describe("GET /v1/models", () => {
     expect(ubImage?.unit_price).toMatchObject({ unit: "request", micro_usd_per_unit: 40_000 });
     const ubVideo = body.data.find((model) => model.id === "xai/grok-imagine-video");
     expect(ubVideo?.spendable).toBe(true);
-    expect(ubVideo?.unit_price).toMatchObject({ unit: "request", micro_usd_per_unit: 400_000 });
+    expect(ubVideo?.unit_price).toMatchObject({ unit: "second", micro_usd_per_unit: 50_000 });
     expect(body.data.find((model) => model.id === MODEL)?.spendable).toBe(true);
   });
 
@@ -887,6 +888,7 @@ describe("GET /v1/models", () => {
       input_micro_usd_per_mtok: 3_000_000,
       output_micro_usd_per_mtok: 15_000_000,
       unit_micro_usd: null,
+      unit_micro_usd_unit: null,
       priced_at: "2026-08-04",
       note: null,
     });

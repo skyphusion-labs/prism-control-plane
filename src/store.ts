@@ -10,6 +10,8 @@
 // prettified into camelCase at this layer: a row type that does not look like its table is a type that
 // can silently drift from it.
 
+import type { MeterUnit } from "./catalog";
+
 export interface PlanRow {
   id: string;
   name: string;
@@ -61,8 +63,14 @@ export interface ModelPriceRow {
   model_id: string;
   input_micro_usd_per_mtok: number;
   output_micro_usd_per_mtok: number;
-  /** Integer micro-USD per catalog unit (request / audio_minute / k_characters). */
+  /** Integer micro-USD per catalog unit (request / audio_minute / k_characters / second). */
   unit_micro_usd: number | null;
+  /**
+   * The unit `unit_micro_usd` is priced in. REQUIRED whenever `unit_micro_usd` is set: the meter
+   * refuses an override whose unit is null or differs from the catalog's unit for the model, so a
+   * per-request number can never be read as a per-second one (prism-control-plane#150).
+   */
+  unit_micro_usd_unit: MeterUnit | null;
   priced_at: string;
   note: string | null;
 }

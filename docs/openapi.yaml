@@ -317,6 +317,9 @@ paths:
       summary: Metered video generation
       description: >-
         Unit-metered video door. Requires the Worker AI binding for Unified Billing providers.
+        Priced per second: the rate times the seconds asked for (`duration`, seconds or "8s", clamped to
+        the model's range; absent means the model default). Response headers `prism-unit: second` and
+        `prism-units`.
         Pass `"async": true` (or Prefer: respond-async) for a 202 job that clients poll via
         GET /v1/jobs/{job_id} so mobile can survive lock. Sync (default) holds the connection.
       requestBody:

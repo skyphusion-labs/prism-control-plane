@@ -20,10 +20,23 @@ export interface VideoDurationSpec {
 }
 
 /**
+ * True when this model id has a duration spec of its own. The video door refuses a model that does
+ * not: the 1-15 s fallback below is a guess, and a guessed range cannot back a per-second charge.
+ */
+export function hasVideoDurationSpec(modelId: string): boolean {
+  return lookupVideoDurationSpec(modelId) !== null;
+}
+
+/**
  * Resolve duration policy for a catalog model id.
- * Unknown models get a conservative 1–15 continuous range, default 5.
+ * Unknown models get a conservative 1–15 continuous range, default 5. Money paths must not price
+ * that fallback: gate on hasVideoDurationSpec first.
  */
 export function videoDurationSpec(modelId: string): VideoDurationSpec {
+  return lookupVideoDurationSpec(modelId) ?? { min: 1, max: 15, defaultSec: 5, wire: "int" };
+}
+
+function lookupVideoDurationSpec(modelId: string): VideoDurationSpec | null {
   // xAI Grok: integer 1–15
   if (modelId.startsWith("xai/grok-imagine-video")) {
     return { min: 1, max: 15, defaultSec: 5, wire: "int" };
@@ -74,7 +87,7 @@ export function videoDurationSpec(modelId: string): VideoDurationSpec {
   if (modelId.startsWith("vidu/")) {
     return { min: 1, max: 16, defaultSec: 5, wire: "int" };
   }
-  return { min: 1, max: 15, defaultSec: 5, wire: "int" };
+  return null;
 }
 
 /**

@@ -83,7 +83,24 @@ export interface UnitRate {
 }
 
 /** Meterable non-token rate. Integer micro-USD per unit. */
-export type MeterUnit = "request" | "audio_minute" | "k_characters";
+export const METER_UNITS = ["request", "audio_minute", "k_characters", "second"] as const;
+export type MeterUnit = (typeof METER_UNITS)[number];
+
+/**
+ * Per-second price from a rate that was set for a stated basis length.
+ *
+ * Video is priced by the seconds asked for. Several rates were set for a basis that is NOT the default
+ * clip length (grok-imagine-video is 8 s, its default is 5). The per-second rate comes from the basis
+ * written in `publishedRates`, never from `defaultSec`, and is rounded UP to an integer micro-USD so a
+ * clip never records below its cost. Removing the round-up lets 6 s of Hailuo bill 499998.
+ */
+export function perSecondPrice(totalMicroUsdForBasis: number, basisSec: number): UnitPrice {
+  return {
+    microUsdPerUnit: Math.ceil(totalMicroUsdForBasis / basisSec),
+    unit: "second",
+    pricedAt: PRICED_AT_UNIT,
+  };
+}
 
 export interface UnitPrice {
   microUsdPerUnit: number;
@@ -1141,8 +1158,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 3200000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 8s request @ $0.40/s (operator)", usdPerUnit: 3.2 }],
+    unitPrice: perSecondPrice(3200000, 8),
+    publishedRates: [{ unit: "per second (rate set for 8s request @ $0.40/s (operator))", usdPerUnit: 0.4 }],
   },
   {
     id: "google/veo-3.1-fast",
@@ -1154,8 +1171,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 1200000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 8s request @ $0.15/s (operator)", usdPerUnit: 1.2 }],
+    unitPrice: perSecondPrice(1200000, 8),
+    publishedRates: [{ unit: "per second (rate set for 8s request @ $0.15/s (operator))", usdPerUnit: 0.15 }],
   },
   {
     id: "bytedance/seedance-2.0",
@@ -1167,8 +1184,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 500000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.5 }],
+    unitPrice: perSecondPrice(500000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.1 }],
   },
   {
     id: "bytedance/seedance-2.0-fast",
@@ -1180,8 +1197,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 300000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.3 }],
+    unitPrice: perSecondPrice(300000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.06 }],
   },
   {
     id: "bytedance/seedance-2.0-mini",
@@ -1193,8 +1210,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 200000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.2 }],
+    unitPrice: perSecondPrice(200000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.04 }],
   },
   {
     id: "minimax/hailuo-2.3",
@@ -1206,8 +1223,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 500000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 6s request (operator)", usdPerUnit: 0.5 }],
+    unitPrice: perSecondPrice(500000, 6),
+    publishedRates: [{ unit: "per second (rate set for 6s request (operator))", usdPerUnit: 0.083334 }],
   },
   {
     id: "minimax/hailuo-2.3-fast",
@@ -1219,8 +1236,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 300000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 6s request (operator)", usdPerUnit: 0.3 }],
+    unitPrice: perSecondPrice(300000, 6),
+    publishedRates: [{ unit: "per second (rate set for 6s request (operator))", usdPerUnit: 0.05 }],
   },
   {
     id: "xai/grok-imagine-video",
@@ -1232,8 +1249,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 400000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 8s @ $0.05/s (xAI)", usdPerUnit: 0.4 }],
+    unitPrice: perSecondPrice(400000, 8),
+    publishedRates: [{ unit: "per second (rate set for 8s @ $0.05/s (xAI))", usdPerUnit: 0.05 }],
   },
   {
     id: "xai/grok-imagine-video-1.5-preview",
@@ -1245,8 +1262,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 640000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 8s @ $0.08/s (xAI)", usdPerUnit: 0.4 }],
+    unitPrice: perSecondPrice(640000, 8),
+    publishedRates: [{ unit: "per second (rate set for 8s @ $0.08/s (xAI))", usdPerUnit: 0.08 }],
   },
   {
     id: "runwayml/gen-4.5",
@@ -1258,8 +1275,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 500000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.5 }],
+    unitPrice: perSecondPrice(500000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.1 }],
   },
   {
     id: "alibaba/hh1-t2v",
@@ -1271,8 +1288,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 250000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.25 }],
+    unitPrice: perSecondPrice(250000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.05 }],
   },
   {
     id: "alibaba/hh1-i2v",
@@ -1284,8 +1301,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 250000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.25 }],
+    unitPrice: perSecondPrice(250000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.05 }],
   },
   {
     id: "alibaba/hh1.1-t2v",
@@ -1297,8 +1314,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 250000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.25 }],
+    unitPrice: perSecondPrice(250000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.05 }],
   },
   {
     id: "alibaba/hh1.1-i2v",
@@ -1310,8 +1327,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 250000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.25 }],
+    unitPrice: perSecondPrice(250000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.05 }],
   },
   {
     id: "alibaba/wan-2.7-i2v",
@@ -1323,8 +1340,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 250000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.25 }],
+    unitPrice: perSecondPrice(250000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.05 }],
   },
   {
     id: "pixverse/v6",
@@ -1336,8 +1353,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 250000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.25 }],
+    unitPrice: perSecondPrice(250000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.05 }],
   },
   {
     id: "pixverse/v5.6",
@@ -1349,8 +1366,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 200000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.2 }],
+    unitPrice: perSecondPrice(200000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.04 }],
   },
   {
     id: "vidu/q3-pro",
@@ -1362,8 +1379,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 300000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.3 }],
+    unitPrice: perSecondPrice(300000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.06 }],
   },
   {
     id: "vidu/q3-turbo",
@@ -1375,8 +1392,8 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 200000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per 5s request (operator)", usdPerUnit: 0.2 }],
+    unitPrice: perSecondPrice(200000, 5),
+    publishedRates: [{ unit: "per second (rate set for 5s request (operator))", usdPerUnit: 0.04 }],
   },
 
   // ---- tts ----
