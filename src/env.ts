@@ -133,7 +133,8 @@ export interface Env {
   /**
    * When "true", POST /v1/store/redeem accepts decoded JWS without crypto verify, and
    * field-only {transaction_id, product_id} bodies. For Configuration.storekit / lab only.
-   * Leave unset in production (Xcode environment claims still redeem without this flag).
+   * Leave unset in production. Unset, only a JWS that verifies against the pinned Apple root
+   * redeems. It never applies to a payload that claims environment Production.
    */
   STORE_REDEEM_TRUST_DECODE?: string;
   /**
@@ -142,6 +143,13 @@ export interface Env {
    * Never used for environment=Production.
    */
   STORE_REDEEM_ALLOW_SANDBOX_TRUST?: string;
+  /**
+   * When "true", a Sandbox (TestFlight) JWS that verifies against the pinned Apple root
+   * redeems. Off in production: unset, only a verified JWS whose environment is Production
+   * redeems. A verified JWS with any other or a missing environment is not accepted by this
+   * flag.
+   */
+  STORE_REDEEM_ACCEPT_VERIFIED_SANDBOX?: string;
 
   /**
    * Optional Google Play service account JSON for verifying Play Billing tokens on
