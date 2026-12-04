@@ -133,7 +133,8 @@ export interface Env {
   /**
    * When "true", POST /v1/store/redeem accepts decoded JWS without crypto verify, and
    * field-only {transaction_id, product_id} bodies. For Configuration.storekit / lab only.
-   * Leave unset in production (Xcode environment claims still redeem without this flag).
+   * Leave unset in production. Unset, only a JWS that verifies against the pinned Apple root
+   * redeems. It never applies to a payload that claims environment Production.
    */
   STORE_REDEEM_TRUST_DECODE?: string;
   /**

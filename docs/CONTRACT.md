@@ -613,7 +613,7 @@ does not get to invent. Status updated 2026-08-05.
    Apple JWS must pass leaf ES256 verify (SPKI from `x5c[0]`) and include a multi-cert chain;
    `STORE_REDEEM_TRUST_DECODE` never applies to `environment=Production`. Sandbox may use
    `STORE_REDEEM_ALLOW_SANDBOX_TRUST=true` only on lab workers. Xcode Configuration.storekit
-   (`environment=Xcode`) is decode-only. Play verification uses `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`
+   transactions redeem only on a lab worker with `STORE_REDEEM_TRUST_DECODE=true`. Play verification uses `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`
    when set. This does **not** create accounts; it tops up an already-enrolled device.
    First-party signup remains future work.
 2. **Plan pricing and credit prices.** **DEFERRED** (ruling 2026-08-05). The seeded `dev` plan

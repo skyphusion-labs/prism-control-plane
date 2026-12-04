@@ -5,11 +5,11 @@
 
 import { newId } from "../crypto";
 import { errorResponse, jsonResponse, readJsonBody } from "../http";
+import { checkRateLimit, REDEEM_LIMIT, redeemBucket } from "../rate-limit";
 import {
   decodeAppleTransactionJws,
   isProductionStoreEnvironment,
   isSandboxStoreEnvironment,
-  isXcodeStoreEnvironment,
   verifyAppleTransactionJws,
 } from "../apple-jws";
 import {
@@ -21,8 +21,9 @@ import { requireCaller, type Ctx } from "./shared";
 
 /**
  * Lab-only: accept decoded JWS / field redeem without cryptographic verification.
- * NEVER set on production play-proxy. Xcode Configuration.storekit does not need this
- * (environment "Xcode" is accepted after decode).
+ * NEVER set on production play-proxy. Local Xcode Configuration.storekit transactions
+ * (a non-Apple test chain) need this flag to redeem. Without it, only a JWS that
+ * verifies against the pinned Apple root redeems.
  */
 function trustDecode(env: { STORE_REDEEM_TRUST_DECODE?: string }): boolean {
   return (env.STORE_REDEEM_TRUST_DECODE ?? "").trim().toLowerCase() === "true";
@@ -43,6 +44,17 @@ export async function handleStoreRedeem(ctx: Ctx, request: Request): Promise<Res
   if (!authed.ok) return authed.response;
   const { account, client } = authed.caller;
 
+  const rate = await checkRateLimit(ctx.store, redeemBucket(account.id), REDEEM_LIMIT);
+  if (!rate.allowed) {
+    return errorResponse(
+      ctx.requestId,
+      "rate_limited",
+      `At most ${REDEEM_LIMIT} redeem requests per minute per account.`,
+      {},
+      { "retry-after": String(rate.retryAfterSeconds) },
+    );
+  }
+
   const body = await readJsonBody(request);
   if (!body.ok) return errorResponse(ctx.requestId, body.code, body.message);
   const raw = (body.value ?? {}) as Record<string, unknown>;
@@ -58,7 +70,7 @@ export async function handleStoreRedeem(ctx: Ctx, request: Request): Promise<Res
   let productId: string;
   let bundleId: string;
   let environment: string | undefined;
-  let verified: "jws" | "xcode" | "trust_decode" | "fields" = "fields";
+  let verified: "jws" | "trust_decode" | "fields" = "fields";
 
   if (signed.length > 20) {
     const decoded = decodeAppleTransactionJws(signed);
@@ -74,21 +86,14 @@ export async function handleStoreRedeem(ctx: Ctx, request: Request): Promise<Res
     bundleId = decoded.bundleId;
     environment = decoded.environment;
 
-    // The only accepting branch is a JWS whose certificate chain terminates at the
-    // pinned Apple Root CA G3 (see src/apple-jws.ts). Everything below it is a lab
-    // path selected by the environment claim, and no lab path is reachable when the
-    // environment is Production.
+    // The only accepting branch in production is a JWS whose certificate chain terminates
+    // at the pinned Apple Root CA G3 (see src/apple-jws.ts). The environment field inside
+    // the payload is not covered by that check, so it never selects an accepting branch.
+    // Lab acceptance needs a deploy flag; the flag alone decides, and Production is refused
+    // even with a flag set.
     const verdict = await verifyAppleTransactionJws(signed);
     if (verdict.ok) {
       verified = "jws";
-    } else if (isXcodeStoreEnvironment(environment)) {
-      // Local Configuration.storekit: non-Apple test chain; accept after decode.
-      verified = "xcode";
-    } else if (isSandboxStoreEnvironment(environment) && allowSandboxTrust(ctx.env)) {
-      verified = "trust_decode";
-    } else if (trustDecode(ctx.env) && !isProductionStoreEnvironment(environment)) {
-      // Lab trust_decode never applies to Production environment claims.
-      verified = "trust_decode";
     } else if (isProductionStoreEnvironment(environment)) {
       return errorResponse(
         ctx.requestId,
@@ -96,14 +101,18 @@ export async function handleStoreRedeem(ctx: Ctx, request: Request): Promise<Res
         "Production signed_transaction did not verify against the pinned Apple root " +
           `(${verdict.reason}). Production never accepts trust_decode.`,
       );
+    } else if (isSandboxStoreEnvironment(environment) && allowSandboxTrust(ctx.env)) {
+      verified = "trust_decode";
+    } else if (trustDecode(ctx.env)) {
+      // Lab worker only (STORE_REDEEM_TRUST_DECODE=true).
+      verified = "trust_decode";
     } else {
       return errorResponse(
         ctx.requestId,
         "invalid_request",
         `signed_transaction did not verify against the pinned Apple root (${verdict.reason}). ` +
-          "Sandbox: ensure the StoreKit JWS carries its full Apple chain, or set " +
-          "STORE_REDEEM_ALLOW_SANDBOX_TRUST=true for lab only. " +
-          "Xcode Configuration.storekit needs environment Xcode.",
+          "Ensure the StoreKit JWS carries its full Apple chain. Lab workers may set " +
+          "STORE_REDEEM_TRUST_DECODE=true or STORE_REDEEM_ALLOW_SANDBOX_TRUST=true.",
       );
     }
   } else {

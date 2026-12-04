@@ -110,3 +110,10 @@ export function enrollBucket(ip: string): string {
 
 /** Enrollment attempts per IP per window. Low: a legitimate device enrolls once. */
 export const ENROLL_LIMIT = 5;
+
+export function redeemBucket(accountId: string): string {
+  return `redeem:${accountId}`;
+}
+
+/** Store redeem requests per account per window. A purchase redeems once; retries are rare. */
+export const REDEEM_LIMIT = 10;
