@@ -113,6 +113,15 @@ export interface Env {
    * request, so this number is part of the money contract (docs/CONTRACT.md, Money semantics).
    */
   MAX_IN_FLIGHT_PER_ACCOUNT?: string;
+  /**
+   * Counted unmetered requests per trial account per UTC day before a lockout (default 5). See
+   * src/unmetered.ts. A plain var; unset or invalid is the default.
+   */
+  UNMETERED_DAILY_CEILING?: string;
+  /** Deployment-wide unmetered rows per hour at which the alert fires and suspension pauses (default 20). */
+  UNMETERED_ALERT_PER_HOUR?: string;
+  /** The plan id the ceiling applies to (default "trial"). */
+  TRIAL_PLAN_ID?: string;
 
   /** Operator bearer. UNSET = no operator surface at all (every /admin/* route answers 503). */
   ADMIN_TOKEN?: string;

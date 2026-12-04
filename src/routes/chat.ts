@@ -39,7 +39,7 @@ import { newId } from "../crypto";
 import { readJsonBody } from "../http";
 import { meteredRelay, type StreamSettlement } from "../stream";
 import type { UsageEvent } from "../store";
-import { requireCaller, type Ctx } from "./shared";
+import { requireCaller, unmeteredCeilingRefusal, type Ctx } from "./shared";
 
 export async function handleChatCompletions(ctx: Ctx, request: Request): Promise<Response> {
   // 1 + 2. Body first: a malformed or oversized request is refused without a single D1 read, so junk
@@ -79,6 +79,10 @@ export async function handleChatCompletions(ctx: Ctx, request: Request): Promise
       { "retry-after": String(rate.retryAfterSeconds) },
     );
   }
+
+  // 5b. The unmetered ceiling (prism-control-plane#148). Counted from the ledger; trial accounts only.
+  const ceilingRefusal = await unmeteredCeilingRefusal(ctx, account);
+  if (ceilingRefusal) return ceilingRefusal;
 
   // 6. The allowlist. An id outside the catalog is a 404 (it does not exist here at all); an id inside the
   // catalog that the plan does not reach is a 403. Different facts, different client actions: the first

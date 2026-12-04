@@ -3,6 +3,7 @@
 // Everything above this file is pure or interface-driven, so this is the un-stubbable seam: production
 // wires exactly this, tests replace the whole thing, and there is no third code path.
 
+import { classifyUnmetered } from "./unmetered";
 import type {
   AccountRow,
   AsyncJobRow,
@@ -21,7 +22,8 @@ import type {
 } from "./store";
 
 const ACCOUNT_COLUMNS =
-  "id, plan_id, label, created_at, suspended_at, credit_micro_usd, spent_micro_usd";
+  "id, plan_id, label, created_at, suspended_at, suspended_reason, unmetered_reset_at, " +
+  "credit_micro_usd, spent_micro_usd";
 
 const USAGE_EVENT_COLUMNS =
   "id, request_id, account_id, client_id, model_id, period_key, input_tokens, output_tokens, " +
@@ -171,6 +173,87 @@ export function d1Store(db: D1Database): ControlPlaneStore {
      * most recent call. `changes` therefore answers "did this call revoke a live client", which is what
      * an operator asking twice needs to be told apart.
      */
+    async suspendAccount(accountId, reason, atIso) {
+      const r = await db
+        .prepare(
+          `UPDATE accounts SET suspended_at = ?, suspended_reason = ?
+            WHERE id = ? AND suspended_at IS NULL`,
+        )
+        .bind(atIso, reason, accountId)
+        .run();
+      return Boolean(r.meta.changes);
+    },
+
+    async unsuspendAccount(accountId, atIso) {
+      const before = await db
+        .prepare(`SELECT suspended_at FROM accounts WHERE id = ?`)
+        .bind(accountId)
+        .first<{ suspended_at: string | null }>();
+      if (!before) return false;
+      await db
+        .prepare(
+          `UPDATE accounts SET suspended_at = NULL, suspended_reason = NULL, unmetered_reset_at = ?
+            WHERE id = ?`,
+        )
+        .bind(atIso, accountId)
+        .run();
+      return before.suspended_at !== null;
+    },
+
+    async countUnmeteredForAccount(args) {
+      const row = await db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM usage_events
+            WHERE account_id = ? AND metered = 0 AND unmetered_class = 'counted'
+              AND datetime(created_at) >= datetime(?)`,
+        )
+        .bind(args.accountId, args.sinceIso)
+        .first<{ n: number }>();
+      return Number(row?.n ?? 0);
+    },
+
+    async countCeilingDays(args) {
+      const row = await db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM (
+             SELECT date(created_at) AS d FROM usage_events
+              WHERE account_id = ? AND metered = 0 AND unmetered_class = 'counted'
+                AND datetime(created_at) >= datetime(?)
+              GROUP BY d HAVING COUNT(*) >= ?)`,
+        )
+        .bind(args.accountId, args.sinceIso, args.ceiling)
+        .first<{ n: number }>();
+      return Number(row?.n ?? 0);
+    },
+
+    async countUnmeteredDeployment(args) {
+      const row = await db
+        .prepare(
+          `SELECT COUNT(*) AS total,
+                  COALESCE(SUM(CASE WHEN unmetered_class = 'counted' THEN 1 ELSE 0 END), 0) AS counted
+             FROM usage_events
+            WHERE metered = 0 AND datetime(created_at) >= datetime(?)`,
+        )
+        .bind(args.sinceIso)
+        .first<{ total: number; counted: number }>();
+      return { total: Number(row?.total ?? 0), counted: Number(row?.counted ?? 0) };
+    },
+
+    async hasPurchasedCredit(accountId) {
+      const row = await db
+        .prepare(
+          `SELECT 1 AS found FROM credit_grants
+            WHERE account_id = ? AND micro_usd > 0
+              AND idempotency_key NOT LIKE 'signup:%'
+              AND idempotency_key NOT LIKE 'aig:%'
+              AND idempotency_key NOT LIKE 'trial:%'
+            LIMIT 1`,
+        )
+        .bind(accountId)
+        .first<{ found: number }>();
+      return row !== null && row !== undefined;
+    },
+
     async revokeClient(clientId) {
       const result = await db
         .prepare(`UPDATE clients SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL`)
@@ -280,8 +363,9 @@ export function d1Store(db: D1Database): ControlPlaneStore {
           `INSERT OR IGNORE INTO usage_events
              (id, request_id, account_id, client_id, model_id, period_key, input_tokens,
               output_tokens, micro_usd, from_allowance_micro_usd, from_credit_micro_usd,
-              metered, price_basis, unmetered_reason, upstream_status, gateway_log_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              metered, price_basis, unmetered_reason, upstream_status, gateway_log_id,
+              unmetered_class)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           event.id,
@@ -300,6 +384,8 @@ export function d1Store(db: D1Database): ControlPlaneStore {
           event.unmetered_reason,
           event.upstream_status,
           event.gateway_log_id,
+          // Why this row counts toward the unmetered ceiling, or not. One function, at the one write.
+          event.metered ? null : classifyUnmetered(event.unmetered_reason),
         )
         .run();
       if (!insert.meta.changes) return;
@@ -373,6 +459,14 @@ export function d1Store(db: D1Database): ControlPlaneStore {
      * balance moved but whose period rollup did not would make the monthly view disagree with the
      * balance for no recorded reason.
      */
+    async countUsageAdjustmentsForRequest(requestId: string) {
+      const row = await db
+        .prepare(`SELECT COUNT(*) AS n FROM usage_adjustments WHERE request_id = ?`)
+        .bind(requestId)
+        .first<{ n: number }>();
+      return Number(row?.n ?? 0);
+    },
+
     async applyUsageAdjustment(row: UsageAdjustmentRow) {
       const insert = await db
         .prepare(

@@ -12,6 +12,7 @@ import { newId } from "./crypto";
 import type { Env } from "./env";
 import type { GatewayLogSource } from "./aig-logs";
 import { runReconcile, type ReconcileRunResult } from "./reconcile-run";
+import { reportDeploymentUnmetered } from "./unmetered";
 import type { ControlPlaneStore } from "./store";
 
 /** Default lookback when no watermark exists yet. 7 days. */
@@ -45,6 +46,8 @@ export interface ScheduledTickArgs {
   dryRun: boolean;
   lookbackMs: number;
   newId?: () => string;
+  /** For the unmetered alert thresholds. Optional so a test can omit it. */
+  env?: Env;
 }
 
 export type ScheduledTickResult =
@@ -58,8 +61,14 @@ export type ScheduledTickResult =
  * second consumer on the same cron is not skipped by an uncaught throw (vivijure pattern).
  */
 export async function runScheduledTick(args: ScheduledTickArgs): Promise<ScheduledTickResult> {
+  // The deployment unmetered alert rides the same tick (counts only, never throws). It shares fate with
+  // the cron, so /health/deep also reports the same figure for an outside check (S1-16).
+  if (args.env) await reportDeploymentUnmetered({ store: args.store, env: args.env, now: args.now });
+
   if (!args.logs) {
-    console.info("scheduled tick skipped", {
+    // ERROR LEVEL, not info (S1-15): a skipped tick means reconcile is doing nothing, and an info line is
+    // invisible to an alert rule. A half-set deploy must be loud.
+    console.error("scheduled tick skipped", {
       event: "scheduled.skip",
       reason: "no_logs",
       detail: "CF_ACCOUNT_ID, AI_GATEWAY_ID, and CF_AIG_TOKEN required for reconcile cron",

@@ -35,6 +35,7 @@ import type {
   UsageEvent,
   UserTokenRow,
 } from "../src/store";
+import { classifyUnmetered } from "../src/unmetered";
 
 export interface FakeStoreOptions {
   /** Fixed clock in epoch seconds, so rate-limit windows are deterministic. */
@@ -119,6 +120,8 @@ export class FakeStore implements ControlPlaneStore {
       label: args.label,
       created_at: this.iso(),
       suspended_at: null,
+      suspended_reason: null,
+      unmetered_reset_at: null,
       credit_micro_usd: args.credit_micro_usd,
       spent_micro_usd: 0,
     };
@@ -234,6 +237,68 @@ export class FakeStore implements ControlPlaneStore {
     return { account_id: row.account_id, client_id: row.client_id };
   }
 
+  async suspendAccount(accountId: string, reason: string, atIso: string) {
+    const a = this.accounts.get(accountId);
+    if (!a || a.suspended_at) return false;
+    a.suspended_at = atIso;
+    a.suspended_reason = reason;
+    return true;
+  }
+
+  async unsuspendAccount(accountId: string, atIso: string) {
+    const a = this.accounts.get(accountId);
+    if (!a) return false;
+    const was = a.suspended_at !== null;
+    a.suspended_at = null;
+    a.suspended_reason = null;
+    a.unmetered_reset_at = atIso;
+    return was;
+  }
+
+  private countedRows(accountId: string | null, sinceIso: string) {
+    const since = Date.parse(sinceIso);
+    return this.events.filter(
+      (e) =>
+        !e.metered &&
+        classifyUnmetered(e.unmetered_reason) === "counted" &&
+        (accountId === null || e.account_id === accountId) &&
+        Date.parse(this.eventCreatedAt.get(e.id) ?? this.iso()) >= since,
+    );
+  }
+
+  async countUnmeteredForAccount(args: { accountId: string; sinceIso: string }) {
+    return this.countedRows(args.accountId, args.sinceIso).length;
+  }
+
+  async countCeilingDays(args: { accountId: string; sinceIso: string; ceiling: number }) {
+    const perDay = new Map<string, number>();
+    for (const e of this.countedRows(args.accountId, args.sinceIso)) {
+      const day = (this.eventCreatedAt.get(e.id) ?? this.iso()).slice(0, 10);
+      perDay.set(day, (perDay.get(day) ?? 0) + 1);
+    }
+    return [...perDay.values()].filter((n) => n >= args.ceiling).length;
+  }
+
+  async countUnmeteredDeployment(args: { sinceIso: string }) {
+    const since = Date.parse(args.sinceIso);
+    const rows = this.events.filter(
+      (e) => !e.metered && Date.parse(this.eventCreatedAt.get(e.id) ?? this.iso()) >= since,
+    );
+    return {
+      total: rows.length,
+      counted: rows.filter((e) => classifyUnmetered(e.unmetered_reason) === "counted").length,
+    };
+  }
+
+  async hasPurchasedCredit(accountId: string) {
+    for (const [key, grant] of this.grants) {
+      if (grant.account_id !== accountId || grant.micro_usd <= 0) continue;
+      if (key.startsWith("signup:") || key.startsWith("aig:") || key.startsWith("trial:")) continue;
+      return true;
+    }
+    return false;
+  }
+
   async getPeriod(accountId: string, periodKey: string) {
     return this.periods.get(`${accountId}|${periodKey}`) ?? null;
   }
@@ -296,6 +361,10 @@ export class FakeStore implements ControlPlaneStore {
    * A `credit` direction also writes a `credit_grants` row under the SAME key, because
    * `accounts.credit_micro_usd` is a running total whose audit trail is that table.
    */
+  async countUsageAdjustmentsForRequest(requestId: string) {
+    return this.adjustments.filter((existing) => existing.request_id === requestId).length;
+  }
+
   async applyUsageAdjustment(row: UsageAdjustmentRow) {
     if (this.adjustments.some((existing) => existing.idempotency_key === row.idempotency_key)) {
       return { applied: false };

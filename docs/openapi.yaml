@@ -680,6 +680,7 @@ components:
                 - not_found
                 - payload_too_large
                 - rate_limited
+                - unmetered_limit
                 - quota_exhausted
                 - model_unpriced
                 - model_unsupported
