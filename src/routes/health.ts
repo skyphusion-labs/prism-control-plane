@@ -23,7 +23,6 @@ import { gatewayConfig, perUserModeRequested } from "../env";
 import { jsonResponse } from "../http";
 import { evaluateReconcileGate } from "../reconcile-gate";
 import { reconcileCronLive } from "../scheduled";
-import { reportDeploymentUnmetered } from "../unmetered";
 import { VERSION } from "../version";
 import type { Ctx } from "./shared";
 
@@ -104,9 +103,9 @@ export async function handleDeepHealth(ctx: Ctx): Promise<Response> {
   // LAUNCH GATE 2 (S1-15), REPORTED AND NOT FAILED. A dry-run deployment is a legitimate state, so an
   // unmet gate must not turn readiness red: that would 503 the live Worker the moment this ships. The
   // verdict is a separate top-level field that the signup gate and an outside monitor read. Counts and
-  // times only, never a request or an account.
+  // times only, never a request or an account. The unmetered counts are NOT here: this route is public, and
+  // it must never write the alert line either. The scheduled tick alone writes that (ernst R3).
   let reconcileGate: unknown = null;
-  let unmetered: unknown = null;
   try {
     const state = ctx.logs ? await ctx.store.getReconcileState(ctx.logs.gatewayId) : null;
     reconcileGate = evaluateReconcileGate({
@@ -115,7 +114,6 @@ export async function handleDeepHealth(ctx: Ctx): Promise<Response> {
       state,
       now: ctx.now,
     });
-    unmetered = await reportDeploymentUnmetered({ store: ctx.store, env: ctx.env, now: ctx.now });
   } catch (err) {
     console.error("health launch-gate read failed", {
       event: "health.launch_gate_failed",
@@ -130,7 +128,6 @@ export async function handleDeepHealth(ctx: Ctx): Promise<Response> {
       version: VERSION,
       checks,
       launch_gates: { reconcile: reconcileGate },
-      unmetered,
     },
     { status: ok ? 200 : 503 },
   );

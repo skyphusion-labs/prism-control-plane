@@ -188,6 +188,7 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
   let truncatedBy: "cap" | "settle" | null = null;
   let applied = 0;
   let alreadyApplied = 0;
+  let lateAfterSettled = 0;
   let newestProcessed: string | null = null;
   let lastLogId: string | null = null;
 
@@ -293,6 +294,7 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
     // checked too.
     if ((await args.store.countUsageAdjustmentsForRequest(outcome.event.request_id)) > 0) {
       alreadyApplied += 1;
+      lateAfterSettled += 1;
       continue;
     }
 
@@ -320,6 +322,15 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
     const result = await args.store.applyUsageAdjustment(row);
     if (result.applied) applied += 1;
     else alreadyApplied += 1;
+  }
+
+  // A request that already carries a true-up and shows up again (a late row, or an older run's key) is
+  // skipped, and the count is logged so the skip is never silent (ernst N1). Counts only.
+  if (lateAfterSettled > 0) {
+    console.warn("reconcile skipped rows for requests already settled", {
+      event: "reconcile.late_row_skipped",
+      count: lateAfterSettled,
+    });
   }
 
   if (malformed > 0) {

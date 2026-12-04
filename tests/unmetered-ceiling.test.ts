@@ -309,12 +309,34 @@ describe("suspension on repeat", () => {
     await addAccount(h.store, "acct_other", "trial");
     await unmetered(h.store, "acct_trial", "no_image_payload", { count: 5, at: YESTERDAY });
     await unmetered(h.store, "acct_trial", "no_image_payload", { count: 5 });
-    await unmetered(h.store, "acct_other", "upstream_error", { count: 12 });
+    await unmetered(h.store, "acct_other", "no_image_payload", { count: 12 });
     const r = await h.image(h.trialKey);
     // Locked out for the day, NOT suspended.
     expect(r.status).toBe(429);
     expect(h.store.accounts.get("acct_trial")?.suspended_at).toBeNull();
     expect(JSON.stringify(errorLog.mock.calls)).toContain("unmetered.suspension_paused");
+  });
+});
+
+describe("what the suspension pause reads (ernst R2)", () => {
+  it("provider-class rows from another account do NOT hold suspension off", async () => {
+    const h = await harness({ UNMETERED_ALERT_PER_HOUR: "10" });
+    await addAccount(h.store, "acct_other", "trial");
+    await unmetered(h.store, "acct_trial", "no_image_payload", { count: 5, at: YESTERDAY });
+    await unmetered(h.store, "acct_trial", "no_image_payload", { count: 5 });
+    await unmetered(h.store, "acct_other", "upstream_error", { count: 50 });
+    const r = await h.image(h.trialKey);
+    expect(r.status).toBe(403);
+    expect(h.store.accounts.get("acct_trial")?.suspended_reason).toBe("unmetered_ceiling_repeat");
+  });
+
+  it("the account being judged does not hold its own suspension off", async () => {
+    const h = await harness({ UNMETERED_ALERT_PER_HOUR: "5" });
+    await unmetered(h.store, "acct_trial", "no_image_payload", { count: 5, at: YESTERDAY });
+    await unmetered(h.store, "acct_trial", "no_image_payload", { count: 5 });
+    const r = await h.image(h.trialKey);
+    expect(r.status).toBe(403);
+    expect(h.store.accounts.get("acct_trial")?.suspended_at).toBe(NOW.toISOString());
   });
 });
 
@@ -465,5 +487,64 @@ describe("launch gate 2: reconcile is working, not just switched on (S1-15)", ()
     // Readiness is about serving. The deep probe's own checks decide the status, not this verdict.
     const gatewayOk = body.checks.every((check) => (check as { ok: boolean }).ok);
     expect(r.status).toBe(gatewayOk ? 200 : 503);
+  });
+});
+
+describe("/health/deep is public (ernst R3)", () => {
+  it("returns no unmetered counts and never writes the alert line, even above the line", async () => {
+    const h = await harness({ UNMETERED_ALERT_PER_HOUR: "1" });
+    await unmetered(h.store, "acct_trial", "no_image_payload", { count: 5 });
+    const r = await handleRequest(h.ctx, new Request("https://example.invalid/health/deep"));
+    const body = (await r.json()) as Record<string, unknown>;
+    expect(body).not.toHaveProperty("unmetered");
+    expect(JSON.stringify(body)).not.toContain("above_line");
+    expect(body).toHaveProperty("launch_gates");
+    expect(JSON.stringify(errorLog.mock.calls)).not.toContain("unmetered.alert");
+  });
+});
+
+describe("every door runs the ceiling (ernst R4)", () => {
+  it("the chat door refuses a locked-out account", async () => {
+    const h = await harness();
+    await unmetered(h.store, "acct_trial", "no_image_payload", { count: 5 });
+    const r = await handleRequest(
+      h.ctx,
+      new Request("https://example.invalid/v1/chat/completions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${h.trialKey}`, "content-type": "application/json" },
+        body: JSON.stringify({ model: "@cf/meta/llama-3.1-8b-instruct", messages: [{ role: "user", content: "hi" }] }),
+      }),
+    );
+    expect(r.status).toBe(429);
+    expect(await r.json()).toMatchObject({ error: { code: "unmetered_limit" } });
+  });
+
+  it("the live voice door (STT upgrade) refuses a locked-out account before the Durable Object", async () => {
+    const h = await harness();
+    await unmetered(h.store, "acct_trial", "no_image_payload", { count: 5 });
+    let reached = 0;
+    const env = {
+      ...(h.ctx.env as unknown as Record<string, unknown>),
+      AI: {},
+      STT_SESSION: {
+        newUniqueId: () => "do_1",
+        get: () => ({
+          async fetch(): Promise<Response> {
+            reached += 1;
+            return { status: 101 } as unknown as Response;
+          },
+        }),
+      },
+    } as unknown as Env;
+    const r = await handleRequest(
+      { ...h.ctx, env },
+      new Request("https://example.invalid/v1/stt/stream", {
+        method: "GET",
+        headers: { upgrade: "websocket", authorization: `Bearer ${h.trialKey}` },
+      }),
+    );
+    expect(r.status).toBe(429);
+    expect(await r.json()).toMatchObject({ error: { code: "unmetered_limit" } });
+    expect(reached).toBe(0);
   });
 });

@@ -61,8 +61,8 @@ export type ScheduledTickResult =
  * second consumer on the same cron is not skipped by an uncaught throw (vivijure pattern).
  */
 export async function runScheduledTick(args: ScheduledTickArgs): Promise<ScheduledTickResult> {
-  // The deployment unmetered alert rides the same tick (counts only, never throws). It shares fate with
-  // the cron, so /health/deep also reports the same figure for an outside check (S1-16).
+  // The deployment unmetered alert rides the same tick (counts only, never throws). THIS is the only
+  // place that writes it: /health/deep is public and neither returns these counts nor writes the line.
   if (args.env) await reportDeploymentUnmetered({ store: args.store, env: args.env, now: args.now });
 
   if (!args.logs) {

@@ -290,7 +290,7 @@ export interface ControlPlaneStore {
   /** UTC days since an instant on which one account's counted unmetered rows reached `ceiling`. */
   countCeilingDays(args: { accountId: string; sinceIso: string; ceiling: number }): Promise<number>;
   /** All unmetered rows in the deployment since an instant, and how many were class `counted`. */
-  countUnmeteredDeployment(args: { sinceIso: string }): Promise<{ total: number; counted: number }>;
+  countUnmeteredDeployment(args: { sinceIso: string; excludeAccountId?: string }): Promise<{ total: number; counted: number }>;
   /**
    * Whether the account holds purchased or operator credit: any credit grant whose key is not the
    * opening `signup:` grant, a reconcile `aig:` true-up, or a `trial:` grant.

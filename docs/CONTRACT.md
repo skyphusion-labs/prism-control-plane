@@ -1072,15 +1072,17 @@ they act:
 - **Suspension on repeat.** An account that reaches the ceiling on a second UTC day inside 7 days is
   suspended: `suspended_at` and `suspended_reason = unmetered_ceiling_repeat` are set. The answer is
   the usual `403 forbidden`.
-- **Suspension pauses** while the deployment-wide unmetered count is at or above
-  `UNMETERED_ALERT_PER_HOUR` (default 20) for the last hour, so an outage cannot suspend the user
-  base. The lockout still applies during the pause.
+- **Suspension pauses** while the count of `counted` unmetered rows from OTHER accounts is at or above
+  `UNMETERED_ALERT_PER_HOUR` (default 20) for the last hour, so an incident cannot suspend the user
+  base. Provider-class rows do not hold it, and the account being judged is left out, so one account
+  cannot keep suspension off for everyone. The lockout still applies during the pause.
 - An operator lifts it with `POST /admin/accounts/{id}/unsuspend`. It clears the reason and resets
   the count to that moment, so the next request does not suspend the account again.
 - **The alert** is a log line with counts only: `event: unmetered.alert` at error level when the
   last hour is at or above the line, `unmetered.count` at info level otherwise. The cron tick writes
-  it, and `GET /health/deep` reports the same counts in its `unmetered` field, so an outside check can
-  read it when the cron is dead. An alert failure never fails a request.
+  it and nothing else does: `GET /health/deep` is public, so it returns no unmetered counts and never
+  writes the alert line. An alert rule should match `unmetered.alert`, `unmetered.check_failed` (the
+  ceiling failed open) and `unmetered.count_failed`. An alert failure never fails a request.
 - **Limits.** The check fails open: if the ledger cannot be read, the request is admitted and the
   failure is logged at error level (`unmetered.check_failed`). The ceiling is per account, and accounts
   are free until the Sprint 2 signup controls land, so it is not the global control; the trial stop

@@ -85,6 +85,9 @@ describe("unmetered counts on D1", () => {
     expect(await store.countCeilingDays({ accountId: "b1", sinceIso: "2026-08-01T00:00:00.000Z", ceiling: 4 })).toBe(0);
     const dep = await store.countUnmeteredDeployment({ sinceIso: "2026-08-04T00:00:00.000Z" });
     expect({ total: dep.total - before.total, counted: dep.counted - before.counted }).toEqual({ total: 6, counted: 6 });
+    // The pause reads other accounts only (ernst R2): excluding b1 leaves none of its 6 rows.
+    const others = await store.countUnmeteredDeployment({ sinceIso: "2026-08-04T00:00:00.000Z", excludeAccountId: "b1" });
+    expect({ total: dep.total - others.total, counted: dep.counted - others.counted }).toEqual({ total: 6, counted: 6 });
   });
 
   it("hasPurchasedCredit ignores the opening, reconcile and trial grants", async () => {

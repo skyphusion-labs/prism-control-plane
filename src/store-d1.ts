@@ -232,9 +232,10 @@ export function d1Store(db: D1Database): ControlPlaneStore {
           `SELECT COUNT(*) AS total,
                   COALESCE(SUM(CASE WHEN unmetered_class = 'counted' THEN 1 ELSE 0 END), 0) AS counted
              FROM usage_events
-            WHERE metered = 0 AND datetime(created_at) >= datetime(?)`,
+            WHERE metered = 0 AND datetime(created_at) >= datetime(?)
+              AND (? IS NULL OR account_id != ?)`,
         )
-        .bind(args.sinceIso)
+        .bind(args.sinceIso, args.excludeAccountId ?? null, args.excludeAccountId ?? null)
         .first<{ total: number; counted: number }>();
       return { total: Number(row?.total ?? 0), counted: Number(row?.counted ?? 0) };
     },

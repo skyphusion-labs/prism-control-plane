@@ -129,12 +129,16 @@ export async function checkUnmeteredCeiling(args: CeilingArgs): Promise<CeilingD
     if (ceilingDays >= REPEAT_DAYS_TO_SUSPEND) {
       const deployment = await store.countUnmeteredDeployment({
         sinceIso: new Date(now.getTime() - 60 * 60 * 1000).toISOString(),
+        // The pause answers an INCIDENT, so it reads only rows that count (a provider outage is class
+        // provider and is not an incident of ours) and leaves out the account being judged (one account
+        // cannot hold suspension off for everyone, ernst R2).
+        excludeAccountId: account.id,
       });
-      if (deployment.total >= unmeteredAlertPerHour(env)) {
+      if (deployment.counted >= unmeteredAlertPerHour(env)) {
         // PAUSED, and said out loud: this is the incident case. Counts only.
         console.error("unmetered suspension paused", {
           event: "unmetered.suspension_paused",
-          deployment_unmetered_last_hour: deployment.total,
+          deployment_counted_last_hour: deployment.counted,
           alert_per_hour: unmeteredAlertPerHour(env),
         });
       } else {
@@ -162,7 +166,8 @@ export async function checkUnmeteredCeiling(args: CeilingArgs): Promise<CeilingD
 
 /**
  * The deployment alert: counts only, never a request body, an account id or a reason string. Never
- * throws, and a failure here never fails a request (it is called from the cron tick and from health).
+ * throws, and a failure here never fails a request. Called from the scheduled tick ONLY: never from a
+ * public route, which must neither return these counts nor write the alert line (ernst R3).
  *
  * `above_line` is what suspension pauses on and what an operator alert rule can watch for.
  */

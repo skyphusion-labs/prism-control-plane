@@ -215,7 +215,8 @@ export function requestAdjustmentIdempotencyKey(requestId: string): string {
  * Fold every gateway row of ONE request id into a single row, so the ledger charge is compared with
  * the request's whole cost and not with each row alone (prism-control-plane#148, S1-13).
  *
- * - cost: the sum of the rows that carry one; null only when NO row carries a cost (unknown, not zero).
+ * - cost: the sum of the rows' costs; null if ANY row has no cost (unknown, never zero), so the request
+ *   is refused as unknown_cost and nothing is trued up.
  * - cached: true if any row was a cache hit (the whole request then stays out of scope, conservatively).
  * - accountId: the rows' shared tag. Rows that disagree get a value no ledger account can equal, so the
  *   decision refuses with account_mismatch instead of picking a side.
@@ -224,7 +225,10 @@ export function requestAdjustmentIdempotencyKey(requestId: string): string {
 export function aggregateGatewayRows(rows: readonly GatewayLogRow[]): GatewayLogRow {
   const first = rows[0]!;
   if (rows.length === 1) return first;
-  const costs = rows.map((r) => r.costMicroUsd).filter((c): c is number => c !== null);
+  // ANY row without a cost makes the whole request's cost unknown. Summing only the rows that carry one
+  // treated the missing row as 0: [null, 40] against a 100 charge would credit 60 (ernst, R1).
+  const costs = rows.map((r) => r.costMicroUsd);
+  const anyUnknown = costs.some((c) => c === null);
   const accounts = [...new Set(rows.map((r) => r.accountId).filter((a): a is string => a !== null))];
   let createdAt = first.createdAt;
   for (const r of rows) if (Date.parse(r.createdAt) > Date.parse(createdAt)) createdAt = r.createdAt;
@@ -232,7 +236,7 @@ export function aggregateGatewayRows(rows: readonly GatewayLogRow[]): GatewayLog
     ...first,
     createdAt,
     cached: rows.some((r) => r.cached),
-    costMicroUsd: costs.length === 0 ? null : costs.reduce((a, b) => a + b, 0),
+    costMicroUsd: anyUnknown ? null : costs.reduce((a: number, b) => a + (b as number), 0),
     accountId: accounts.length === 0 ? null : accounts.length === 1 ? accounts[0]! : `conflict:${accounts.join("|")}`,
   };
 }

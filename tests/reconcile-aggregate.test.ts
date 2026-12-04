@@ -6,7 +6,7 @@
 // it. A dry run moves nothing, so neither ever cost money; the live cron would have. Each test below fails
 // on that code.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { aggregateGatewayRows, decideAdjustment, holdBackTrailingGroup, SETTLE_MS } from "../src/reconcile";
 import { runReconcile } from "../src/reconcile-run";
 import type { UsageEvent } from "../src/store";
@@ -141,6 +141,7 @@ describe("two gateway rows for one request id", () => {
   });
 
   it("an earlier per-row true-up for the request blocks a second one under the new key", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const store = await ledger([{}]);
     // What an older run wrote: keyed by the gateway row, not the request.
     await store.applyUsageAdjustment({
@@ -166,6 +167,25 @@ describe("two gateway rows for one request id", () => {
     if (!result.ok) throw new Error("expected a report");
     expect(store.adjustments).toHaveLength(1);
     expect(result.report.already_applied).toBe(1);
+    // Never silent (ernst N1): the skip is logged with its count.
+    expect(JSON.stringify(warn.mock.calls)).toContain("reconcile.late_row_skipped");
+  });
+});
+
+describe("a null-cost row inside a request group (ernst R1)", () => {
+  it("[null, 40] against a 100 charge credits nothing: the request is unknown_cost", async () => {
+    const store = await ledger([{ micro_usd: 100, from_credit_micro_usd: 100 }]);
+    const source = new FakeLogSource({
+      rows: [
+        logRow({ id: "log_a", createdAt: at(0), requestId: "req_1", costMicroUsd: null }),
+        logRow({ id: "log_b", createdAt: at(1), requestId: "req_1", costMicroUsd: 40 }),
+      ],
+    });
+    const result = await live(store, source);
+    if (!result.ok) throw new Error("expected a report");
+    expect(store.adjustments).toHaveLength(0);
+    expect(result.report.totals.skipped_unknown_cost).toBe(1);
+    expect(result.report.totals.credit_micro_usd).toBe(0);
   });
 });
 
@@ -290,13 +310,19 @@ describe("a run that stops early never trues up a request from part of its rows"
 });
 
 describe("aggregateGatewayRows", () => {
-  it("sums known costs and keeps null only when no row has one", () => {
+  it("sums costs, and ANY row without one makes the whole request cost unknown (ernst R1)", () => {
     const rows = [
       logRow({ id: "a", createdAt: at(0), requestId: "r", costMicroUsd: 3 }),
-      logRow({ id: "b", createdAt: at(1), requestId: "r", costMicroUsd: null }),
-      logRow({ id: "c", createdAt: at(2), requestId: "r", costMicroUsd: 4 }),
+      logRow({ id: "b", createdAt: at(1), requestId: "r", costMicroUsd: 4 }),
     ];
     expect(aggregateGatewayRows(rows).costMicroUsd).toBe(7);
+    expect(
+      aggregateGatewayRows([
+        logRow({ id: "a", createdAt: at(0), requestId: "r", costMicroUsd: 3 }),
+        logRow({ id: "b", createdAt: at(1), requestId: "r", costMicroUsd: null }),
+        logRow({ id: "c", createdAt: at(2), requestId: "r", costMicroUsd: 4 }),
+      ]).costMicroUsd,
+    ).toBeNull();
     expect(
       aggregateGatewayRows([
         logRow({ id: "a", createdAt: at(0), requestId: "r", costMicroUsd: null }),

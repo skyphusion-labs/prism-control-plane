@@ -279,10 +279,13 @@ export class FakeStore implements ControlPlaneStore {
     return [...perDay.values()].filter((n) => n >= args.ceiling).length;
   }
 
-  async countUnmeteredDeployment(args: { sinceIso: string }) {
+  async countUnmeteredDeployment(args: { sinceIso: string; excludeAccountId?: string }) {
     const since = Date.parse(args.sinceIso);
     const rows = this.events.filter(
-      (e) => !e.metered && Date.parse(this.eventCreatedAt.get(e.id) ?? this.iso()) >= since,
+      (e) =>
+        !e.metered &&
+        e.account_id !== args.excludeAccountId &&
+        Date.parse(this.eventCreatedAt.get(e.id) ?? this.iso()) >= since,
     );
     return {
       total: rows.length,
