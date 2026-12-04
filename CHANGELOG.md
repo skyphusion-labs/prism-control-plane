@@ -1,5 +1,63 @@
 # Changelog
 
+## [1.4.0] - 2026-12-04
+
+Sprint 1 of PRISM-E1 (skyphusion-labs/prism#251). Two migrations: 0012 and 0013. Apply both before
+the new code serves.
+
+### Read before you deploy
+
+- **Migration 0012 clears video price overrides.** An old video rate was priced per request, and the
+  clip length it was priced for is not recorded, so it cannot convert to per second. The migration
+  clears the rate (the row stays) and the model falls back to the catalog per-second rate. The live
+  table had 0 rows on 2026-12-04, so it clears nothing there. A deployment that wants its own video
+  rate must set it again with `unit: "second"` through `POST /admin/model-prices`. Other overrides
+  keep their rate and gain the unit the catalog gave them.
+- **`RECONCILE_CRON_LIVE` stays unset after this release.** This is the owner ruling. The reconcile
+  fixes below ship, and the plane stays in dry-run until the owner turns the flag on.
+- **The trial ceiling is inert until a `trial` plan exists.** The ceiling and suspension apply to
+  accounts on the plan named by `TRIAL_PLAN_ID` (default `trial`). No such plan exists yet; it
+  arrives in Sprint 2. Until then no account is limited by it.
+
+### Changed
+
+- **Video bills per second (skyphusion-labs/prism-control-plane#150).** The charge is the clamped
+  duration the request asked for, times the per-second rate, rounded up. All 19 video models are
+  priced per second. A duration over the model limit is clamped at admission, so the pre-flight
+  check, the charge, and the async and Workflow meter use the same number of seconds. A model with
+  no duration field in its spec is refused rather than billed as one unit.
+- **A price override carries its unit.** `POST /admin/model-prices` needs `unit` with
+  `unit_micro_usd`. An override whose unit does not match the model's meter unit is refused, and the
+  model reads as unpriced. The published unit for video is `second`.
+
+### Added
+
+- **Unmetered ceiling (skyphusion-labs/prism-control-plane#148).** A trial account that reaches the
+  daily limit of requests the service could not price gets `429 unmetered_limit` until the next UTC
+  midnight (`UNMETERED_DAILY_CEILING`, default 5). A second ceiling day inside 7 days suspends the
+  account (`suspended_reason = unmetered_ceiling_repeat`). Provider-side failures do not count. An
+  account that holds purchased credit is exempt. The check fails open and logs
+  `unmetered.check_failed`.
+- **`POST /admin/accounts/{id}/unsuspend`.** An operator lifts a suspension. It clears the reason
+  and resets the ceiling count to that moment. It is idempotent.
+- **Deployment alert.** The scheduled tick logs `unmetered.alert` at error level when unmetered
+  requests in the last hour reach `UNMETERED_ALERT_PER_HOUR` (default 20). Suspension pauses while
+  counted rows from other accounts are at that line. `GET /health/deep` does not return these
+  counts and does not write the alert.
+- **Launch gate 2 checks a live run.** `GET /health/deep` reports `launch_gates.reconcile`. It is ok
+  only when the flag is set, a live run is recorded within 3 hours, and the watermark is close. It
+  does not turn readiness red.
+
+### Fixed
+
+- **Reconcile sums the gateway rows of one request before it compares.** Before, each row was
+  compared alone with the full charge, so a request with two rows could be credited twice.
+- **A gateway cost of 0 or a missing cost is no evidence of a refund.** A request with any row that
+  has no cost is skipped as `unknown_cost`. A cost of 0 on a priced request is skipped as
+  `zero_cost`. Nothing is credited for either.
+- **One true-up per request id**, and a skip for a request that is already settled is logged
+  (`reconcile.late_row_skipped`).
+
 ## [1.3.0] - 2026-12-03
 
 ### Changed
