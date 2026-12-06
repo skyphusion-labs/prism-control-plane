@@ -1346,6 +1346,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
+    // The 8 s clip at 720p with audio costs $0.675. This also covers the 5 s tier.
     ...verifiedMediaPrice(84_375, "second"),
   },
   {
