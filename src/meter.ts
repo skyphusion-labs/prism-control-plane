@@ -229,6 +229,10 @@ export function resolveUnitPrice(
     const catalogUnit =
       entry.unitPrice?.unit ?? (entry.modality === "video" ? "second" : override.unit_micro_usd_unit);
     if (!override.unit_micro_usd_unit || override.unit_micro_usd_unit !== catalogUnit) return null;
+    // A legacy override must not make a verified media model sell below provider cost.
+    if (entry.unitPrice?.providerFloorMicroUsd !== undefined && micro < entry.unitPrice.providerFloorMicroUsd) {
+      return entry.unitPrice;
+    }
     return {
       microUsdPerUnit: micro,
       unit: override.unit_micro_usd_unit,

@@ -39,3 +39,18 @@ describe("resolveUnitPrice", () => {
     expect(price).toMatchObject({ microUsdPerUnit: 999, unit: "request" });
   });
 });
+
+it("covers both measured Seedance Mini clips and ignores obsolete low overrides", () => {
+  const entry = findModel("bytedance/seedance-2.0-mini")!;
+  const price = resolveUnitPrice(entry, {
+    model_id: entry.id,
+    input_micro_usd_per_mtok: 0,
+    output_micro_usd_per_mtok: 0,
+    unit_micro_usd: 40_000,
+    unit_micro_usd_unit: "second",
+    priced_at: "2026-08-05",
+    note: null,
+  })!;
+  expect(priceUnits(5, price).microUsd).toBeGreaterThan(450_000);
+  expect(priceUnits(12, price).microUsd).toBeGreaterThan(1_080_000);
+});

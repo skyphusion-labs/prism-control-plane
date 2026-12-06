@@ -251,6 +251,11 @@ export async function handleSetModelPrice(ctx: Ctx, request: Request): Promise<R
         `Model "${raw.model_id}" is priced per ${expected}; "unit" ${raw.unit} does not match.`,
       );
     }
+    const providerFloor = catalogEntry.unitPrice?.providerFloorMicroUsd;
+    if (providerFloor !== undefined && unitMicro < providerFloor) {
+      return errorResponse(ctx.requestId, "invalid_request",
+        `"unit_micro_usd" must be at least ${providerFloor} for this model.`);
+    }
     unitName = raw.unit as MeterUnit;
   }
 

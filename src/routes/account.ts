@@ -137,7 +137,8 @@ export async function handleModels(ctx: Ctx, request: Request): Promise<Response
     object: "list",
     data: modelsForTiers(planResult.plan.allowedTiers).map((entry) => {
       const row = overrides.get(entry.id) ?? null;
-      return publicModel(entry, resolvePrice(entry, row), resolveUnitPrice(entry, row));
+      const unitPrice = resolveUnitPrice(entry, row);
+      return publicModel(entry, resolvePrice(entry, row), unitPrice === entry.unitPrice ? undefined : unitPrice);
     }),
   });
 }

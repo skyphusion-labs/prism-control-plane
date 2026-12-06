@@ -636,13 +636,13 @@ does not get to invent. Status updated 2026-08-05.
    rate (CF table or operator measured $0 for LLaVA). Unpriced remains the refusal for any future
    model that lands without a number. Runtime refresh: `POST /admin/catalog/refresh`. Non-token
    rates for other modalities are separate (item 4).
-4. **Non-chat unit rates for Unified Billing.** **UNPARKED 2026-08-05.** Operator unit rates are
-   in `src/catalog.ts` for all catalog image / video / music UB models (per-request meter; video
-   is per second since prism-control-plane#150, derived from the clip length each rate was set for
-   and rounded up to a whole micro-USD). xAI image/video and several Google /
-   OpenAI image rates track vendor docs; remaining rates are conservative operator estimates until
-   gateway cost rows refine them via `POST /admin/model-prices`. Unpriced remains a valid refusal
-   for any future model that lands without a number.
+4. **Non-chat unit rates for Unified Billing.** Video rates use the Cloudflare model pages
+   for the resolution, audio mode, and input type the plane sends. For fixed-length tiers,
+   the rate covers the highest per-second cost at any supported length. Flat-rate image and
+   music entries use their published rates. These verified catalog prices include a 10% markup.
+   The operator can set a different price at or above the verified provider cost. Below-cost
+   legacy overrides use the catalog rate. Token-priced image models still use provisional unit
+   rates pending gateway samples for the request shapes the plane sends.
 5. **Upstream credential.** Settled: one shared account-scoped Cloudflare token (`CF_AIG_TOKEN`) for
    every Prism account. Per-account attribution is gateway metadata plus this plane's ledger. One
    Cloudflare API token per user is **not product** (account ceiling is

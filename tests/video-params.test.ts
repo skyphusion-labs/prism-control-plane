@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { buildVideoParams } from "../src/nonchat-upstream";
+import { describe, expect, it, vi } from "vitest";
+import { buildVideoParams, nonChatRunnerFor } from "../src/nonchat-upstream";
 
 describe("buildVideoParams t2v", () => {
   it("uses integer duration for xAI Grok video (not Veo string 8s)", () => {
@@ -80,5 +80,30 @@ describe("nonChatUpstreamTimeoutMs", () => {
       NONCHAT_UPSTREAM_TIMEOUT_MS: "999999",
     } as import("../src/env").Env;
     expect(nonChatUpstreamTimeoutMs(env)).toBe(360_000);
+  });
+});
+
+
+it("sends video request and account correlation without collecting payloads", async () => {
+  const run = vi.fn(async () => ({ state: "Completed" }));
+  const runner = nonChatRunnerFor({
+    ai: { run } as unknown as Ai,
+    accountId: "cf-account",
+    gatewayId: "prism-proxy",
+    collectLog: true,
+    timeoutMs: 1000,
+  });
+  const metadata = { request_id: "req-video", account_id: "acct-user" };
+  await runner.run({
+    upstreamModel: "bytedance/seedance-2.0-mini",
+    modality: "video",
+    billing: "unified-billing",
+    params: { prompt: "waves" },
+    metadata,
+    auth: { tokenId: "shared", value: "fake-token" },
+  });
+  expect(run).toHaveBeenCalledWith("bytedance/seedance-2.0-mini", { prompt: "waves" }, {
+    gateway: { id: "prism-proxy", metadata },
+    extraHeaders: { "cf-aig-collect-log-payload": "false" },
   });
 });
