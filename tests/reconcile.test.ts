@@ -28,6 +28,7 @@ function estimate(overrides: Partial<LedgerEstimate> = {}): LedgerEstimate {
     model_id: "@cf/meta/llama-3.1-8b-instruct",
     micro_usd: 1000,
     metered: true,
+    unitPriced: false,
     ...overrides,
   };
 }
@@ -227,6 +228,8 @@ describe("tally", () => {
       rows: 9,
       in_agreement: 1,
       adjusted_spend: 1,
+      unit_underpriced: 0,
+      unit_underpriced_micro_usd: 0,
       adjusted_credit: 1,
       spend_micro_usd: 500,
       credit_micro_usd: 200,

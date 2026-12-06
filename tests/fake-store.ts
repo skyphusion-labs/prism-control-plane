@@ -437,6 +437,8 @@ export class FakeStore implements ControlPlaneStore {
       .map((event) => ({
         id: event.id,
         request_id: event.request_id,
+        model_id: event.model_id,
+        gateway_log_id: event.gateway_log_id,
         micro_usd: event.micro_usd,
         metered: event.metered,
         created_at: this.eventCreatedAt.get(event.id) ?? this.iso(),

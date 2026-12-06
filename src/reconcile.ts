@@ -6,13 +6,12 @@
 // row whose metadata names a different account than our ledger does. None of those can be provoked on
 // demand from the real API, and every one of them is a case where moving money would be wrong.
 //
-// SEVEN OUTCOMES, AND FIVE OF THEM MOVE NOTHING. That ratio is the design. A reconciliation job is a
-// robot with write access to a money column, fed from someone else's telemetry; the useful version of
-// it refuses far more often than it acts, and says why each time.
+// Token-priced requests can receive adjustments. The ledger charge for unit-priced requests is final.
 //
 //   adjust (spend)    the biller charged more than we estimated. `spent_micro_usd` rises.
 //   adjust (credit)   the biller charged less than we estimated. `credit_micro_usd` rises.
 //   in_agreement      the two numbers match to the micro-USD. The healthy case; nothing to write.
+//   unit_underpriced  provider cost exceeds the unit charge. Report it without moving money.
 //   no_request_id     the row carries no `cf-aig-metadata.request_id`. Not traffic this plane sent.
 //   cached            a gateway cache hit. Cost semantics are deliberately unresolved here; see below.
 //   unknown_cost      the row carries no usable cost. Unknown is not zero, so nothing moves.
@@ -45,6 +44,7 @@ export interface LedgerEstimate {
    * the real cost instead of staying a permanent free ride.
    */
   metered: boolean;
+  unitPriced: boolean;
 }
 
 export type SkipReason =
@@ -70,6 +70,13 @@ export type ReconcileOutcome =
   | {
       outcome: "in_agreement";
       microUsd: number;
+      event: LedgerEstimate;
+    }
+  | {
+      outcome: "unit_underpriced";
+      estimateMicroUsd: number;
+      gatewayMicroUsd: number;
+      deltaMicroUsd: number;
       event: LedgerEstimate;
     }
   | {
@@ -183,6 +190,13 @@ export function decideAdjustment(log: GatewayLogRow, event: LedgerEstimate | nul
     };
   }
 
+  if (event.unitPriced) {
+    if (deltaMicroUsd < 0) {
+      return { outcome: "in_agreement", microUsd: gatewayMicroUsd, event };
+    }
+    return { outcome: "unit_underpriced", estimateMicroUsd, gatewayMicroUsd, deltaMicroUsd, event };
+  }
+
   return {
     outcome: "adjust",
     direction: deltaMicroUsd > 0 ? "spend" : "credit",
@@ -248,6 +262,8 @@ export interface ReconcileTotals {
   adjusted_credit: number;
   spend_micro_usd: number;
   credit_micro_usd: number;
+  unit_underpriced: number;
+  unit_underpriced_micro_usd: number;
   skipped_no_request_id: number;
   skipped_cached: number;
   skipped_unknown_cost: number;
@@ -264,6 +280,8 @@ export function emptyTotals(): ReconcileTotals {
     adjusted_credit: 0,
     spend_micro_usd: 0,
     credit_micro_usd: 0,
+    unit_underpriced: 0,
+    unit_underpriced_micro_usd: 0,
     skipped_no_request_id: 0,
     skipped_cached: 0,
     skipped_unknown_cost: 0,
@@ -297,6 +315,11 @@ export function tally(decisions: readonly ReconcileDecision[]): ReconcileTotals 
         totals.adjusted_credit += 1;
         totals.credit_micro_usd += outcome.appliedMicroUsd;
       }
+      continue;
+    }
+    if (outcome.outcome === "unit_underpriced") {
+      totals.unit_underpriced += 1;
+      totals.unit_underpriced_micro_usd += outcome.deltaMicroUsd;
       continue;
     }
     switch (outcome.reason) {

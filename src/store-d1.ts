@@ -605,7 +605,7 @@ export function d1Store(db: D1Database): ControlPlaneStore {
     async listUsageEventsBetween(args) {
       const result = await db
         .prepare(
-          `SELECT id, request_id, micro_usd, metered, created_at
+          `SELECT id, request_id, model_id, gateway_log_id, micro_usd, metered, created_at
              FROM usage_events
             WHERE datetime(created_at) > datetime(?)
               AND datetime(created_at) <= datetime(?)
@@ -619,6 +619,8 @@ export function d1Store(db: D1Database): ControlPlaneStore {
           ({
             id: String(row.id),
             request_id: String(row.request_id),
+            model_id: String(row.model_id),
+            gateway_log_id: row.gateway_log_id == null ? null : String(row.gateway_log_id),
             micro_usd: Number(row.micro_usd),
             metered: Boolean(row.metered),
             created_at: String(row.created_at),

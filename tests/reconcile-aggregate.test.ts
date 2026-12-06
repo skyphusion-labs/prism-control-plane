@@ -39,10 +39,10 @@ async function ledger(rows: Partial<UsageEvent>[]): Promise<FakeStore> {
       request_id: `req_${n}`,
       account_id: "acct_1",
       client_id: "cli_1",
-      model_id: UNIT_MODEL,
+      model_id: "xai/grok-4.5",
       period_key: "2026-08",
-      input_tokens: null,
-      output_tokens: null,
+      input_tokens: 10,
+      output_tokens: 20,
       micro_usd: 250_000,
       from_allowance_micro_usd: 0,
       from_credit_micro_usd: 250_000,
@@ -191,7 +191,7 @@ describe("a null-cost row inside a request group (ernst R1)", () => {
 
 describe("a gateway cost of 0 is no evidence", () => {
   it("a zero-cost row on a unit-priced model is a skip and a finding, never a credit", async () => {
-    const store = await ledger([{}]);
+    const store = await ledger([{ model_id: UNIT_MODEL, input_tokens: null, output_tokens: null }]);
     const source = new FakeLogSource({
       rows: [logRow({ id: "log_z", createdAt: at(0), requestId: "req_1", costMicroUsd: 0, model: UNIT_MODEL })],
     });
@@ -215,6 +215,7 @@ describe("a gateway cost of 0 is no evidence", () => {
         model_id: UNIT_MODEL,
         micro_usd: 250_000,
         metered: true,
+        unitPriced: true,
       },
     );
     expect(outcome).toMatchObject({ outcome: "skipped", reason: "zero_cost" });
@@ -231,12 +232,13 @@ describe("a gateway cost of 0 is no evidence", () => {
         model_id: UNIT_MODEL,
         micro_usd: 0,
         metered: false,
+        unitPriced: true,
       },
     );
     expect(outcome).toMatchObject({ outcome: "in_agreement" });
   });
 
-  it("a real positive cost below the charge still credits (the guard is for zero only)", async () => {
+  it("a real positive cost below the token charge still credits", async () => {
     const store = await ledger([{}]);
     const source = new FakeLogSource({
       rows: [logRow({ id: "log_1", createdAt: at(0), requestId: "req_1", costMicroUsd: 1 })],

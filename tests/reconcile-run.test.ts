@@ -398,6 +398,60 @@ describe("paging and the row cap", () => {
   });
 });
 
+describe("unit-priced requests (#167)", () => {
+  it("replays the December 4 TTS and STT unit-floor gap without granting credit", async () => {
+    const store = await storeWithLedger([
+      { model_id: "@cf/deepgram/aura-2-en", micro_usd: 30_000, from_credit_micro_usd: 30_000, input_tokens: null, output_tokens: null },
+      { model_id: "@cf/openai/whisper", micro_usd: 453, from_credit_micro_usd: 453, input_tokens: null, output_tokens: null },
+      { model_id: "@cf/leonardo/phoenix-1.0", gateway_log_id: null, input_tokens: null, output_tokens: null },
+    ]);
+    const source = new FakeLogSource({
+      rows: [
+        logRow({ id: "tts", createdAt: SETTLED, requestId: "req_1", costMicroUsd: 660 }),
+        // The real parser rounds an upstream 7.59 micro-USD charge up to 8.
+        logRow({ id: "stt", createdAt: SETTLED, requestId: "req_2", costMicroUsd: 8 }),
+      ],
+    });
+    const result = await run(store, source, { dryRun: false });
+    if (!result.ok) throw new Error("expected a report");
+
+    expect(result.report.totals).toMatchObject({ in_agreement: 2, adjusted_credit: 0, credit_micro_usd: 0 });
+    expect(result.report.drift_ratio).toBe(0);
+    expect(result.report.drift_alert).toBe(false);
+    expect(result.report.unmatched_ledger_rows).toEqual([]);
+    expect(store.adjustments).toEqual([]);
+  });
+
+  it("alerts on underpriced units by model and keeps token adjustments in both directions", async () => {
+    const store = await storeWithLedger([
+      { model_id: "bytedance/seedance-2.0-mini", micro_usd: 200_000, from_credit_micro_usd: 200_000 },
+      { model_id: "bytedance/seedance-2.0-mini", micro_usd: 480_000, from_credit_micro_usd: 480_000 },
+      {},
+      {},
+    ]);
+    const source = new FakeLogSource({
+      rows: [
+        logRow({ id: "video-1", createdAt: SETTLED, requestId: "req_1", costMicroUsd: 201_000 }),
+        logRow({ id: "video-2", createdAt: SETTLED, requestId: "req_2", costMicroUsd: 481_000 }),
+        logRow({ id: "chat-1", createdAt: SETTLED, requestId: "req_3", costMicroUsd: 900 }),
+        logRow({ id: "chat-2", createdAt: SETTLED, requestId: "req_4", costMicroUsd: 1100 }),
+      ],
+    });
+    const result = await run(store, source, { dryRun: false });
+    if (!result.ok) throw new Error("expected a report");
+
+    expect(result.report.unit_underpricing_by_model).toEqual([
+      { model_id: "bytedance/seedance-2.0-mini", requests: 2, gap_micro_usd: 2000 },
+    ]);
+    expect(result.report.findings).toEqual([expect.objectContaining({ kind: "unit_underpriced" })]);
+    expect(result.report.drift_ratio).toBeCloseTo(2200 / 684_000);
+    expect(result.report.drift_alert).toBe(true);
+    expect(store.adjustments.map(({ request_id, direction }) => [request_id, direction])).toEqual([
+      ["req_3", "credit"], ["req_4", "spend"],
+    ]);
+  });
+});
+
 describe("the reverse check", () => {
   it("reports a metered request the gateway never recorded", async () => {
     // The other direction of the same question: a request this plane charged for that never reached the
