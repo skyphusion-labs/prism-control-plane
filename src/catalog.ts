@@ -92,6 +92,7 @@ const MEDIA_MARKUP_PERCENT = 10;
 function verifiedMediaPrice(
   providerMicroUsd: number,
   unit: "request" | "second",
+  evidence: "model page" | "gateway log" = "model page",
 ): Pick<CatalogEntry, "unitPrice" | "publishedRates"> {
   return {
     unitPrice: {
@@ -100,7 +101,7 @@ function verifiedMediaPrice(
       pricedAt: VERIFIED_MEDIA_PRICED_AT,
       providerFloorMicroUsd: providerMicroUsd,
     },
-    publishedRates: [{ unit: `Cloudflare per ${unit}`, usdPerUnit: providerMicroUsd / 1_000_000 }],
+    publishedRates: [{ unit: `Cloudflare ${evidence} per ${unit}`, usdPerUnit: providerMicroUsd / 1_000_000 }],
   };
 }
 
@@ -912,8 +913,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 40000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per image", usdPerUnit: 0.04 }],
+    ...verifiedMediaPrice(143_662, "request", "gateway log"),
   },
   {
     id: "google/nano-banana-2",
@@ -925,8 +925,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 40000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per image", usdPerUnit: 0.04 }],
+    ...verifiedMediaPrice(93_903, "request", "gateway log"),
   },
   {
     id: "google/nano-banana-2-lite",
@@ -938,8 +937,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 20000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per image", usdPerUnit: 0.02 }],
+    ...verifiedMediaPrice(33_603, "request", "gateway log"),
   },
   {
     id: "google/imagen-4",
@@ -977,8 +975,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 55000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per image medium 1024", usdPerUnit: 0.055 }],
+    ...verifiedMediaPrice(210_805, "request", "gateway log"),
   },
   {
     id: "recraft/recraftv4",
@@ -1002,7 +999,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    ...verifiedMediaPrice(35_000, "request"),
+    ...verifiedMediaPrice(40_000, "request", "gateway log"),
   },
   {
     id: "recraft/recraftv4-1-pro",
@@ -1014,7 +1011,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    ...verifiedMediaPrice(210_000, "request"),
+    ...verifiedMediaPrice(250_000, "request", "gateway log"),
   },
   {
     id: "xai/grok-imagine-image",

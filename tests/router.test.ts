@@ -874,7 +874,7 @@ describe("GET /v1/models", () => {
     // Unified Billing image/video carry operator unit rates (2026-08-05 unpark).
     const ubImage = body.data.find((model) => model.id === "google/nano-banana-2");
     expect(ubImage?.spendable).toBe(true);
-    expect(ubImage?.unit_price).toMatchObject({ unit: "request", micro_usd_per_unit: 40_000 });
+    expect(ubImage?.unit_price).toMatchObject({ unit: "request", micro_usd_per_unit: 103_294 });
     const ubVideo = body.data.find((model) => model.id === "xai/grok-imagine-video");
     expect(ubVideo?.spendable).toBe(true);
     expect(ubVideo?.unit_price).toMatchObject({ unit: "second", micro_usd_per_unit: 77_000 });

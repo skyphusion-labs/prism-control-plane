@@ -54,3 +54,16 @@ it("covers both measured Seedance Mini clips and ignores obsolete low overrides"
   expect(priceUnits(5, price).microUsd).toBeGreaterThan(450_000);
   expect(priceUnits(12, price).microUsd).toBeGreaterThan(1_080_000);
 });
+
+it.each([
+  ["google/nano-banana-pro", 143_662],
+  ["google/nano-banana-2", 93_903],
+  ["google/nano-banana-2-lite", 33_603],
+  ["openai/gpt-image-2", 210_805],
+  ["recraft/recraftv4-1-pro", 250_000],
+  ["minimax/music-2.6", 150_000],
+])("covers the observed gateway cost for %s", (model, observedMicroUsd) => {
+  const price = resolveUnitPrice(findModel(model)!, null);
+  expect(price?.unit).toBe("request");
+  expect(price?.microUsdPerUnit).toBeGreaterThan(observedMicroUsd);
+});

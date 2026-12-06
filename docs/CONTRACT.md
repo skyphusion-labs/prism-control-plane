@@ -639,10 +639,12 @@ does not get to invent. Status updated 2026-08-05.
 4. **Non-chat unit rates for Unified Billing.** Video rates use the Cloudflare model pages
    for the resolution, audio mode, and input type the plane sends. For fixed-length tiers,
    the rate covers the highest per-second cost at any supported length. Flat-rate image and
-   music entries use their published rates. These verified catalog prices include a 10% markup.
-   The operator can set a different price at or above the verified provider cost. Below-cost
-   legacy overrides use the catalog rate. Token-priced image models still use provisional unit
-   rates pending gateway samples for the request shapes the plane sends.
+   music entries use published rates, or the highest observed gateway cost if higher. For selected
+   token-priced image models the provisional rate covers the highest recorded charge from
+   successful August 2026 gateway requests. These catalog prices include a 10% markup. A small
+   sample does not bound costs for every image input, output, or future provider rate.
+   The operator can set a different price at or above the recorded cost. A positive legacy
+   override below that floor uses the catalog rate.
 5. **Upstream credential.** Settled: one shared account-scoped Cloudflare token (`CF_AIG_TOKEN`) for
    every Prism account. Per-account attribution is gateway metadata plus this plane's ledger. One
    Cloudflare API token per user is **not product** (account ceiling is
