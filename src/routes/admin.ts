@@ -225,17 +225,18 @@ export async function handleSetModelPrice(ctx: Ctx, request: Request): Promise<R
   let unitMicro: number | null = null;
   let unitName: MeterUnit | null = null;
   if (hasUnit) {
-    if (!Number.isInteger(raw.unit_micro_usd) || (raw.unit_micro_usd as number) < 0) {
+    const catalogEntry = findModel(raw.model_id)!;
+    const minUnitRate = catalogEntry.freeUnitPrice === true ? 0 : 1;
+    if (!Number.isSafeInteger(raw.unit_micro_usd) || (raw.unit_micro_usd as number) < minUnitRate) {
       return errorResponse(
         ctx.requestId,
         "invalid_request",
-        '"unit_micro_usd" must be a non-negative integer micro-USD per unit.',
+        '"unit_micro_usd" must be a positive integer micro-USD per unit unless the catalog allows a free rate.',
       );
     }
     unitMicro = raw.unit_micro_usd as number;
     // The unit is REQUIRED and must be the catalog's unit for this model (prism-control-plane#150).
     // A bare number is how a per-request rate got read as per-second.
-    const catalogEntry = findModel(raw.model_id)!;
     const expected = catalogEntry.unitPrice?.unit ?? (catalogEntry.modality === "video" ? "second" : null);
     if (typeof raw.unit !== "string" || !METER_UNITS.includes(raw.unit as MeterUnit)) {
       return errorResponse(

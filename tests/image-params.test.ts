@@ -85,13 +85,15 @@ describe("buildImageParams", () => {
     expect(p).not.toHaveProperty("image");
   });
 
-  it("ignores ref on pure t2i Flux-1 schnell", () => {
+  it("sends only supported fields on Flux-1 schnell", () => {
     const p = buildImageParams(
       "@cf/black-forest-labs/flux-1-schnell",
       "a cat",
       "https://example.com/ignored.png",
     );
-    expect(p).toEqual({ prompt: "a cat", width: 512, height: 512, steps: 4 });
+    expect(p).toEqual({ prompt: "a cat", steps: 4 });
+    expect(buildImageParams("@cf/black-forest-labs/flux-1-schnell", "x".repeat(3000)).prompt)
+      .toHaveLength(2048);
   });
 
   it("uses Imagen-4 schema (aspect_ratio, no output_format)", () => {
