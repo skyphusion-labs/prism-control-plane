@@ -30,7 +30,7 @@
 // The injected price is deliberate: a money decision that reads its own config can only be tested
 // against the values the environment happens to hold, not against the values that matter.
 
-import type { CatalogEntry, TokenPrice } from "./catalog";
+import { isUsableUnitPrice, type CatalogEntry, type TokenPrice, type UnitPrice } from "./catalog";
 import type { ModelPriceRow } from "./store";
 
 export interface TokenUsage {
@@ -212,7 +212,7 @@ export function resolvePrice(entry: CatalogEntry, override: ModelPriceRow | null
 
 /**
  * Resolve the unit rate for a non-chat door. Operator unit_micro_usd wins when present and valid.
- * Zero is a real measured free rate (same posture as LLaVA token zeros).
+ * A zero rate requires an explicit catalog exemption.
  */
 export function resolveUnitPrice(
   entry: CatalogEntry,
@@ -220,7 +220,6 @@ export function resolveUnitPrice(
 ): import("./catalog").UnitPrice | null {
   if (override && override.unit_micro_usd !== null && override.unit_micro_usd !== undefined) {
     const micro = override.unit_micro_usd;
-    if (!Number.isInteger(micro) || micro < 0) return null;
     // THE OVERRIDE CARRIES ITS OWN UNIT, AND A MISMATCH IS REFUSED (prism-control-plane#150, S1-10).
     // The old code took the unit from the catalog, so when video moved from "request" to "second" an
     // old per-request override would have been read as per second: 5 to 15 times the charge. A null
@@ -229,13 +228,14 @@ export function resolveUnitPrice(
     const catalogUnit =
       entry.unitPrice?.unit ?? (entry.modality === "video" ? "second" : override.unit_micro_usd_unit);
     if (!override.unit_micro_usd_unit || override.unit_micro_usd_unit !== catalogUnit) return null;
-    return {
+    const price: UnitPrice = {
       microUsdPerUnit: micro,
       unit: override.unit_micro_usd_unit,
       pricedAt: override.priced_at,
     };
+    return isUsableUnitPrice(entry, price) ? price : null;
   }
-  return entry.unitPrice;
+  return isUsableUnitPrice(entry, entry.unitPrice) ? entry.unitPrice : null;
 }
 
 /**
