@@ -86,9 +86,22 @@ it.each([
   ["google/nano-banana-2-lite", 33_603],
   ["openai/gpt-image-2", 210_805],
   ["recraft/recraftv4-1-pro", 250_000],
-  ["minimax/music-2.6", 150_000],
+  ["minimax/music-2.6", 160_000],
 ])("covers the observed gateway cost for %s", (model, observedMicroUsd) => {
   const price = resolveUnitPrice(findModel(model)!, null);
   expect(price?.unit).toBe("request");
   expect(price?.microUsdPerUnit).toBeGreaterThan(observedMicroUsd);
+});
+
+// Worst-case provider cost pins (ernst review 6286106759): seedream-5-pro adds $0.03 per caller-supplied
+// input image to the $0.045 output; music-2.6 adds the $0.01 lyrics fee to $0.15.
+it.each([
+  ["bytedance/seedream-5-pro", 75_000, 82_500],
+  ["minimax/music-2.6", 160_000, 176_000],
+])("prices %s at the worst-case floor %i with charge %i", (model, floorMicroUsd, chargeMicroUsd) => {
+  const price = resolveUnitPrice(findModel(model)!, null);
+  expect(price?.unit).toBe("request");
+  expect(price?.microUsdPerUnit).toBe(chargeMicroUsd);
+  expect(Math.ceil(floorMicroUsd * 1.1)).toBe(chargeMicroUsd);
+  expect(priceUnits(1, price!).microUsd).toBe(chargeMicroUsd);
 });

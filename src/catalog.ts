@@ -1049,7 +1049,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    ...verifiedMediaPrice(45_000, "request"),
+    ...verifiedMediaPrice(75_000, "request"),
   },
   {
     id: "bytedance/seedream-5-lite",
@@ -1469,7 +1469,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    ...verifiedMediaPrice(150_000, "request"),
+    ...verifiedMediaPrice(160_000, "request"),
   },
 ];
 
