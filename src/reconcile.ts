@@ -190,7 +190,8 @@ export function decideAdjustment(log: GatewayLogRow, event: LedgerEstimate | nul
     };
   }
 
-  if (event.unitPriced) {
+  // Metered only: an unmetered unit row has no charge of record, so it keeps the true-up (cp#167).
+  if (event.unitPriced && event.metered) {
     if (deltaMicroUsd < 0) {
       return { outcome: "in_agreement", microUsd: gatewayMicroUsd, event };
     }

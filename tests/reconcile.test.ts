@@ -83,6 +83,21 @@ describe("decideAdjustment", () => {
     });
   });
 
+  it("trues up an unmetered unit-priced row as spend, not through the unit no-credit-down path", () => {
+    // Option A (cp#167) makes the unit price the charge of record. An unmetered row has none, so it keeps
+    // the true-up it always had and must not be reported as unit underpricing.
+    const outcome = decideAdjustment(
+      logRow({ id: "log_1", createdAt: AT, requestId: "req_1", costMicroUsd: 453 }),
+      estimate({ metered: false, micro_usd: 0, unitPriced: true }),
+    );
+    expect(outcome).toMatchObject({
+      outcome: "adjust",
+      direction: "spend",
+      estimateMicroUsd: 0,
+      appliedMicroUsd: 453,
+    });
+  });
+
   it("ignores a stale micro_usd on an unmetered row rather than trusting it", () => {
     // `metered: false` means the charge was never valid, so the estimate is 0 whatever the column says.
     // Reading the column anyway would compare the biller against a number this plane already disowned.
