@@ -218,6 +218,17 @@ export function resolveUnitPrice(
   entry: CatalogEntry,
   override: ModelPriceRow | null,
 ): import("./catalog").UnitPrice | null {
+  const catalogPrice = entry.unitPrice;
+  const overrideRate = override?.unit_micro_usd;
+  // A legacy override can use the current price only when its unit matches the catalog.
+  if (
+    catalogPrice?.providerFloorMicroUsd !== undefined &&
+    override?.unit_micro_usd_unit === catalogPrice.unit &&
+    typeof overrideRate === "number" && Number.isSafeInteger(overrideRate) &&
+    overrideRate >= 0 && overrideRate < catalogPrice.providerFloorMicroUsd
+  ) {
+    return overrideRate === 0 ? null : catalogPrice;
+  }
   if (override && override.unit_micro_usd !== null && override.unit_micro_usd !== undefined) {
     const micro = override.unit_micro_usd;
     // THE OVERRIDE CARRIES ITS OWN UNIT, AND A MISMATCH IS REFUSED (prism-control-plane#150, S1-10).

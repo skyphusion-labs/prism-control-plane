@@ -1,9 +1,6 @@
 // Video is priced by the duration asked for (prism-control-plane#150).
 //
-// Each test here fails on the old code, where the video door charged 1 unit per request while the
-// client chose the length. Reading order: the table of what the old per-request price WAS, then the
-// four money sites (pre-flight, sync charge, async admission, Workflow meter), then the operator
-// override unit (S1-10), then the migration.
+// The route must apply the verified per-second rate at each billing site.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
@@ -23,28 +20,29 @@ import { driveFakeTimers } from "./fake-timer-drive";
 
 const NOW = new Date("2026-08-04T12:00:00.000Z");
 
-/** [model, old per-request micro-USD, basis seconds the old price was set for]. Source: the catalog before #150. */
-const OLD: ReadonlyArray<readonly [string, number, number]> = [
-  ["google/veo-3.1", 3_200_000, 8],
-  ["google/veo-3.1-fast", 1_200_000, 8],
-  ["bytedance/seedance-2.0", 500_000, 5],
-  ["bytedance/seedance-2.0-fast", 300_000, 5],
-  ["bytedance/seedance-2.0-mini", 200_000, 5],
-  ["minimax/hailuo-2.3", 500_000, 6],
-  ["minimax/hailuo-2.3-fast", 300_000, 6],
-  ["xai/grok-imagine-video", 400_000, 8],
-  ["xai/grok-imagine-video-1.5-preview", 640_000, 8],
-  ["runwayml/gen-4.5", 500_000, 5],
-  ["alibaba/hh1-t2v", 250_000, 5],
-  ["alibaba/hh1-i2v", 250_000, 5],
-  ["alibaba/hh1.1-t2v", 250_000, 5],
-  ["alibaba/hh1.1-i2v", 250_000, 5],
-  ["alibaba/wan-2.7-i2v", 250_000, 5],
-  ["pixverse/v6", 250_000, 5],
-  ["pixverse/v5.6", 200_000, 5],
-  ["vidu/q3-pro", 300_000, 5],
-  ["vidu/q3-turbo", 200_000, 5],
-];
+/** Provider micro-USD per second for the dispatched configuration, checked 2026-12-06. */
+const PROVIDER_COST = {
+  "google/veo-3.1": 400_000,
+  "google/veo-3.1-fast": 100_000,
+  "bytedance/seedance-2.0": 150_000,
+  "bytedance/seedance-2.0-fast": 120_000,
+  "bytedance/seedance-2.0-mini": 90_000,
+  "minimax/hailuo-2.3": 56_000,
+  "minimax/hailuo-2.3-fast": 32_000,
+  "xai/grok-imagine-video": 70_000,
+  "xai/grok-imagine-video-1.5-preview": 140_000,
+  "runwayml/gen-4.5": 120_000,
+  "alibaba/hh1-t2v": 140_000,
+  "alibaba/hh1-i2v": 140_000,
+  "alibaba/hh1.1-t2v": 140_000,
+  "alibaba/hh1.1-i2v": 140_000,
+  "alibaba/wan-2.7-i2v": 100_000,
+  "pixverse/v6": 60_000,
+  "pixverse/v5.6": 84_375,
+  "vidu/q3-pro": 125_000,
+  "vidu/q3-turbo": 60_000,
+};
+const GROK_RATE = 77_000;
 
 class FakeRunner implements NonChatRunner {
   calls: NonChatRunRequest[] = [];
@@ -159,25 +157,23 @@ afterEach(() => {
 describe("video is priced by the duration asked for", () => {
   it("the table covers every video model in the catalog (denominator)", () => {
     const ids = CATALOG.filter((m) => m.modality === "video").map((m) => m.id);
-    expect(ids.length).toBe(OLD.length);
-    expect(new Set(OLD.map((o) => o[0]))).toEqual(new Set(ids));
+    expect(new Set(Object.keys(PROVIDER_COST))).toEqual(new Set(ids));
     for (const id of ids) {
       expect(hasVideoDurationSpec(id)).toBe(true);
       expect(findModel(id)?.unitPrice?.unit).toBe("second");
     }
   });
 
-  for (const [id, oldTotal, basis] of OLD) {
+  for (const [id, costPerSecond] of Object.entries(PROVIDER_COST)) {
     it(`sync: ${id} at its longest duration is charged for every second`, async () => {
       const h = await harness();
       const longest = clampVideoDurationSec(id, 999);
       const response = await h.send({ model: id, duration: 999 });
       expect(response.status).toBe(200);
       const row = h.store.events.find((e) => e.metered);
-      const rate = Math.ceil(oldTotal / basis);
+      const rate = findModel(id)!.unitPrice!.microUsdPerUnit;
       expect(row?.micro_usd).toBe(rate * longest);
-      // Never below the old price per second, so no clip is cheaper than its published basis.
-      expect(row!.micro_usd * basis).toBeGreaterThanOrEqual(oldTotal * longest);
+      expect(row!.micro_usd).toBeGreaterThan(costPerSecond * longest);
       expect(response.headers.get("prism-units")).toBe(String(longest));
       expect(response.headers.get("prism-unit")).toBe("second");
       // The same clamped seconds went to the upstream body.
@@ -190,12 +186,11 @@ describe("video is priced by the duration asked for", () => {
     const h = await harness();
     const response = await h.send({ model: "xai/grok-imagine-video" });
     expect(response.status).toBe(200);
-    // Default 5 s at 50_000 per second.
-    expect(h.store.events.find((e) => e.metered)?.micro_usd).toBe(250_000);
+    expect(h.store.events.find((e) => e.metered)?.micro_usd).toBe(GROK_RATE * 5);
   });
 
   it("pre-flight: credit for 1 second does not admit 15 seconds", async () => {
-    const h = await harness({ credit: 50_000 * 14 });
+    const h = await harness({ credit: GROK_RATE * 14 });
     const response = await h.send({ model: "xai/grok-imagine-video", duration: 15 });
     expect(await response.json()).toMatchObject({ error: { code: "quota_exhausted" } });
     expect(h.runner.calls).toHaveLength(0);
@@ -203,10 +198,10 @@ describe("video is priced by the duration asked for", () => {
   });
 
   it("pre-flight: credit for exactly 15 seconds admits 15 seconds", async () => {
-    const h = await harness({ credit: 50_000 * 15 });
+    const h = await harness({ credit: GROK_RATE * 15 });
     const response = await h.send({ model: "xai/grok-imagine-video", duration: 15 });
     expect(response.status).toBe(200);
-    expect(h.store.events.find((e) => e.metered)?.micro_usd).toBe(750_000);
+    expect(h.store.events.find((e) => e.metered)?.micro_usd).toBe(GROK_RATE * 15);
   });
 
   it("refuses a video model with no duration spec of its own (the 1-15 s fallback is not priced)", async () => {
@@ -246,14 +241,14 @@ describe("video is priced by the duration asked for", () => {
     expect(h.longrun).toHaveLength(1);
     expect(h.longrun[0]!.params).toMatchObject({
       unit: "second",
-      unitMicroUsd: 50_000,
+      unitMicroUsd: GROK_RATE,
       billableUnits: 15,
       durationSec: 15,
     });
   });
 
   it("async admission also runs the pre-flight on the full duration", async () => {
-    const h = await harness({ credit: 50_000 * 14 });
+    const h = await harness({ credit: GROK_RATE * 14 });
     const response = await h.send({ model: "xai/grok-imagine-video", duration: 15, async: true });
     expect(await response.json()).toMatchObject({ error: { code: "quota_exhausted" } });
     expect(h.longrun).toHaveLength(0);
@@ -308,8 +303,8 @@ describe("operator override unit (S1-10)", () => {
   });
 
   it("accepts an override in the catalog unit", () => {
-    expect(resolveUnitPrice(entry(), row("second", 60_000))).toMatchObject({
-      microUsdPerUnit: 60_000,
+    expect(resolveUnitPrice(entry(), row("second", 80_000))).toMatchObject({
+      microUsdPerUnit: 80_000,
       unit: "second",
     });
   });
@@ -325,10 +320,10 @@ describe("operator override unit (S1-10)", () => {
 
   it("door: a per-second override is the rate", async () => {
     const h = await harness();
-    await h.store.putModelPrice(row("second", 1_000));
+    await h.store.putModelPrice(row("second", 80_000));
     const response = await h.send({ model: "xai/grok-imagine-video", duration: 15 });
     expect(response.status).toBe(200);
-    expect(h.store.events.find((e) => e.metered)?.micro_usd).toBe(15_000);
+    expect(h.store.events.find((e) => e.metered)?.micro_usd).toBe(1_200_000);
   });
 
   it("admin: unit is required with unit_micro_usd", async () => {
@@ -345,12 +340,19 @@ describe("operator override unit (S1-10)", () => {
     expect(h.store.modelPrices.size).toBe(0);
   });
 
+  it("admin: refuses a unit price below the verified provider cost", async () => {
+    const h = await harness();
+    const r = await h.admin({ model_id: "xai/grok-imagine-video", unit_micro_usd: 69_999, unit: "second" });
+    expect(r.status).toBe(400);
+    expect(h.store.modelPrices.size).toBe(0);
+  });
+
   it("admin: the catalog unit is stored with the rate", async () => {
     const h = await harness();
-    const r = await h.admin({ model_id: "xai/grok-imagine-video", unit_micro_usd: 1000, unit: "second" });
+    const r = await h.admin({ model_id: "xai/grok-imagine-video", unit_micro_usd: 80_000, unit: "second" });
     expect(r.status).toBe(200);
     expect(h.store.modelPrices.get("xai/grok-imagine-video")).toMatchObject({
-      unit_micro_usd: 1000,
+      unit_micro_usd: 80_000,
       unit_micro_usd_unit: "second",
     });
   });
