@@ -411,8 +411,9 @@ ordinary request and its micro-USD lands in `period_micro_usd`.
 `period_micro_usd` is what this plane's **own meter estimated** from token counts against its rate
 table. That estimate can be wrong through no fault of the code: Cloudflare reprices models intraday,
 and reasoning models under-report the output tokens they actually bill for. So the plane reconciles
-each request against AI Gateway's authoritative per-request cost and records the difference as an
-auditable adjustment.
+token-priced requests against AI Gateway's per-request cost and records the difference as an
+auditable adjustment. A unit-priced request keeps its original ledger charge. Reconciliation
+reports a provider cost above the unit charge so the operator can fix the rate.
 
 | Field | Means |
 | --- | --- |

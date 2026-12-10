@@ -28,6 +28,7 @@ function estimate(overrides: Partial<LedgerEstimate> = {}): LedgerEstimate {
     model_id: "@cf/meta/llama-3.1-8b-instruct",
     micro_usd: 1000,
     metered: true,
+    unitPriced: false,
     ...overrides,
   };
 }
@@ -79,6 +80,21 @@ describe("decideAdjustment", () => {
       direction: "spend",
       estimateMicroUsd: 0,
       appliedMicroUsd: 900,
+    });
+  });
+
+  it("trues up an unmetered unit-priced row as spend, not through the unit no-credit-down path", () => {
+    // Option A (cp#167) makes the unit price the charge of record. An unmetered row has none, so it keeps
+    // the true-up it always had and must not be reported as unit underpricing.
+    const outcome = decideAdjustment(
+      logRow({ id: "log_1", createdAt: AT, requestId: "req_1", costMicroUsd: 453 }),
+      estimate({ metered: false, micro_usd: 0, unitPriced: true }),
+    );
+    expect(outcome).toMatchObject({
+      outcome: "adjust",
+      direction: "spend",
+      estimateMicroUsd: 0,
+      appliedMicroUsd: 453,
     });
   });
 
@@ -227,6 +243,8 @@ describe("tally", () => {
       rows: 9,
       in_agreement: 1,
       adjusted_spend: 1,
+      unit_underpriced: 0,
+      unit_underpriced_micro_usd: 0,
       adjusted_credit: 1,
       spend_micro_usd: 500,
       credit_micro_usd: 200,
