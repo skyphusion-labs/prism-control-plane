@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.4.2] - 2026-12-10
+
+Media pricing now covers verified provider cost. No migration, no new binding.
+
+### Fixed
+
+- **Video is repriced to cover the verified provider cost (skyphusion-labs/prism-control-plane#166, PR skyphusion-labs/prism-control-plane#169).**
+  Each video rate now covers the verified provider cost for the configuration the plane sends, plus the owner-ruled 10% markup (Conrad, 2026-12-10; PR 169 comment 7596549833).
+  Measured example: Seedance 2.0 Mini, 5 s, costs $0.45 and is now charged $0.495.
+- **Image and music rates are raised to worst-case cost.** This covers Nano Banana, GPT Image 2, Recraft V4.1 Pro, Seedream 5 Pro (worst case with a caller-supplied input image: $0.075 cost, $0.0825 charge) and MiniMax Music 2.6 (with the $0.01 lyrics fee: $0.16 cost, $0.176 charge).
+- **Verified rates have a cost floor.** A legacy price override below the floor uses the catalog rate. A new override below the floor is refused by `POST /admin/model-prices`. A zero override still means unpriced.
+- **Gateway calls through the AI binding carry the request id and account id** as gateway metadata. The payload-logging opt-out is kept.
+
+### Code
+
+- `src/catalog.ts`, `src/meter.ts`, `src/nonchat-upstream.ts`, `src/routes/account.ts`, `src/routes/admin.ts`, `docs/CONTRACT.md` (#169)
+- `tests/meter-units.test.ts`, `tests/router.test.ts`, `tests/video-params.test.ts`, `tests/video-pricing.test.ts` (#169)
+- `package.json` and `package-lock.json` 1.4.1 -> 1.4.2; `src/version.ts` VERSION.
+
 ## [1.4.1] - 2026-12-10
 
 Two billing fixes for unit-priced models. No migration, no new binding.
