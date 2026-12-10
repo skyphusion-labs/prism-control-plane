@@ -195,6 +195,8 @@ export interface ReconcileStateRow {
 export interface UsageEventKey {
   id: string;
   request_id: string;
+  model_id: string;
+  gateway_log_id: string | null;
   micro_usd: number;
   metered: boolean;
   created_at: string;

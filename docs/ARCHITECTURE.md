@@ -279,27 +279,19 @@ run that forgot to pay.
 | `src/routes/reconcile.ts` | The operator door and its input validation. |
 | `migrations/0003_reconcile_gateway_cost.sql` | `usage_adjustments`, `reconcile_state`, and two period counters. |
 
-### Seven outcomes, five of which move nothing
+### Reconciliation by billing unit
 
-`adjust` (spend or credit), `in_agreement`, and five refusals: `no_request_id` (not our traffic),
-`cached` (the gateway runs `cache_ttl=0`, so a cached row means the cache was enabled without teaching
-the ledger to read `cf-aig-cache-status`; its cost of 0 would otherwise refund the whole estimate),
-`unknown_cost` (**absent is unknown, never zero** -- reading it as free turns a gap in Cloudflare's
-telemetry into a credit refund), `no_ledger_row` (spend we were billed and never recorded: the one skip
-that should page someone), and `account_mismatch`. Every outcome has its own counter, so the alarming one
-cannot hide inside a total.
+The job compares token-priced requests with the provider cost. It records an extra charge as
+a spend adjustment and a refund as a credit grant. Each adjustment belongs to the original
+request period. The request ID is the idempotency key for grouped gateway rows.
 
-### Up is spend, down is a credit grant
+For unit-priced requests, the ledger charge is final. When a known provider cost is lower,
+the request is in agreement and the difference does not enter drift. When provider cost
+is higher, the job reports the gap by model and raises an alert. It does not adjust the
+account or rewrite the original usage event.
 
-Both money columns on `accounts` are monotonic by construction (migration 0002) so each can be re-summed
-against its own audit trail. A downward correction is therefore a **`credit_grants` row**, not a
-decrement of `spent_micro_usd`: it reaches the same balance and keeps both trails re-summable. The
-original `usage_events` row is **never rewritten** -- the drift is the finding, and overwriting it
-destroys the only evidence the meter and the biller ever disagreed. Adjustments land in the period the
-**request** belongs to, not the period the run happened in.
-
-`idempotency_key` is `aig:<gateway log id>` and is UNIQUE. That is what makes the job safe to re-run:
-rows arrive late, page boundaries get crossed twice, runs die halfway, and every retry must be a no-op.
+The job skips cached rows, rows with missing attribution or cost, and rows whose account
+does not match the ledger. A zero provider cost on a charged row remains a telemetry finding.
 
 ### The watermark is deliberately behind the present
 
@@ -320,15 +312,16 @@ direction a cost-recovery product cannot afford.
 The forward check reads gateway rows and joins to the ledger. The **reverse check** lists ledger rows in
 the same window and reports any whose `request_id` no gateway row carried: a request this plane metered
 that the gateway never recorded. It is approximate at the window edges (a ledger row is written after the
-response, so its timestamp is later than the gateway's) and it moves no money, so it runs on a dry run
-too. Treat a persistent count as the finding.
+response, so its timestamp is later than the gateway's). Image models that always call the
+Workers AI binding directly are excluded when their ledger row has no gateway log ID. The
+check moves no money, so it also runs on a dry run.
 
 ### Observability
 
 Every run emits `reconcile.run` at info level (rows, drift, each skip counter, watermark) as the time
 series, and `reconcile.alert` at **error** level only when something needs a human: unrecorded spend, an
-account mismatch, an unmatched ledger row, or drift past `DRIFT_ALERT_RATIO` (5% of the biller's total,
-counting both directions so an over-charge cannot cancel an under-charge). An alert rule can be "this
+account mismatch, an unmatched ledger row, a unit-priced request whose provider cost exceeded
+the charge, or drift past `DRIFT_ALERT_RATIO` (5% of the biller's total). An alert rule can be "this
 event exists" rather than a threshold somebody has to re-tune. Nothing in either payload carries prompt
 text, completion text, or a bearer.
 

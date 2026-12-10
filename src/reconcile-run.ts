@@ -31,7 +31,9 @@ import {
   type ReconcileDecision,
   type ReconcileTotals,
 } from "./reconcile";
-import type { ControlPlaneStore, UsageAdjustmentRow } from "./store";
+import { findModel } from "./catalog";
+import { isBindingOnlyImageModel } from "./nonchat-upstream";
+import type { ControlPlaneStore, UsageAdjustmentRow, UsageEvent } from "./store";
 
 /** Cap on ledger rows the reverse check will look at in one run. Bounded scan, never the whole table. */
 export const MAX_REVERSE_CHECK_ROWS = 500;
@@ -48,7 +50,7 @@ export const DRIFT_ALERT_RATIO = 0.05;
 
 /** One thing an operator should look at, carried out of the run rather than left in a log line. */
 export interface ReconcileFinding {
-  kind: "no_ledger_row" | "account_mismatch" | "zero_cost" | "unmatched_ledger_row" | "malformed_rows";
+  kind: "no_ledger_row" | "account_mismatch" | "zero_cost" | "unit_underpriced" | "unmatched_ledger_row" | "malformed_rows";
   detail: string;
 }
 
@@ -59,6 +61,12 @@ export interface UnmatchedLedgerRow {
   micro_usd: number;
   metered: boolean;
   created_at: string;
+}
+
+export interface UnitUnderpricing {
+  model_id: string;
+  requests: number;
+  gap_micro_usd: number;
 }
 
 export interface ReconcileReport {
@@ -85,9 +93,10 @@ export interface ReconcileReport {
   totals: ReconcileTotals;
   /** Absolute drift as a fraction of the biller's total, or null when the biller total was zero. */
   drift_ratio: number | null;
-  /** True when `drift_ratio` exceeded DRIFT_ALERT_RATIO. The number an alert rule watches. */
+  /** True when drift exceeds the ratio threshold or any unit-priced request is underpriced. */
   drift_alert: boolean;
   unmatched_ledger_rows: UnmatchedLedgerRow[];
+  unit_underpricing_by_model: UnitUnderpricing[];
   findings: ReconcileFinding[];
 }
 
@@ -110,22 +119,14 @@ export type ReconcileRunResult =
   | { ok: true; report: ReconcileReport }
   | { ok: false; reason: "no_floor" | "upstream"; detail: string };
 
-/**
- * The ledger projection a decision is made against.
- *
- * A separate shape from `UsageEvent` because the decision must not be able to see anything else. The
- * whole row carries a model id, an upstream status and token counts, and none of those may influence
- * whether money moves; narrowing here is what makes that structural instead of a review note.
- */
-function ledgerEstimate(event: {
-  id: string;
-  request_id: string;
-  account_id: string;
-  period_key: string;
-  model_id: string;
-  micro_usd: number;
-  metered: boolean;
-}): LedgerEstimate {
+/** Project the ledger fields that are needed to make a reconciliation decision. */
+function ledgerEstimate(event: UsageEvent): LedgerEstimate {
+  const model = findModel(event.model_id);
+  // Both token counts are present on metered chat rows. Use them for retired models
+  // that are no longer in the catalog but still have rows in the lookback window.
+  const unitPriced = model
+    ? model.modality !== "chat"
+    : event.metered && event.input_tokens === null && event.output_tokens === null;
   return {
     id: event.id,
     request_id: event.request_id,
@@ -134,6 +135,7 @@ function ledgerEstimate(event: {
     model_id: event.model_id,
     micro_usd: event.micro_usd,
     metered: event.metered,
+    unitPriced,
   };
 }
 
@@ -181,6 +183,7 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
   const decisions: ReconcileDecision[] = [];
   const findings: ReconcileFinding[] = [];
   const seenRequestIds = new Set<string>();
+  const underpricingByModel = new Map<string, UnitUnderpricing>();
   let collected: GatewayLogRow[] = [];
   let malformed = 0;
   let pages = 0;
@@ -287,6 +290,16 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
       }
       continue;
     }
+    if (outcome.outcome === "unit_underpriced") {
+      const modelId = outcome.event.model_id;
+      const previous = underpricingByModel.get(modelId);
+      underpricingByModel.set(modelId, {
+        model_id: modelId,
+        requests: (previous?.requests ?? 0) + 1,
+        gap_micro_usd: (previous?.gap_micro_usd ?? 0) + outcome.deltaMicroUsd,
+      });
+      continue;
+    }
     if (outcome.outcome !== "adjust" || args.dryRun) continue;
 
     // AT MOST ONE TRUE-UP PER REQUEST ID, whatever key an earlier run used. An older run keyed per
@@ -357,6 +370,7 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
   });
   for (const row of ledgerRows) {
     if (seenRequestIds.has(row.request_id)) continue;
+    if (row.gateway_log_id === null && isBindingOnlyImageModel(row.model_id)) continue;
     unmatched.push({
       id: row.id,
       request_id: row.request_id,
@@ -376,17 +390,21 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
     });
   }
 
-  // DRIFT MEASURED AGAINST WHAT THE BILLER SAID, so the ratio answers "how wrong was our meter" rather
-  // than "how much did we serve". Both directions count toward it: over-charging a user by 20% is exactly
-  // as much of a defect as under-charging, and summing them signed would let the two hide each other.
-  //
-  // A window whose compared rows cost nothing has NO ratio rather than a zero one. Dividing by zero would
-  // publish NaN or, worse, a falsely healthy 0 on a window where nothing was checked at all.
-  const absoluteDrift = totals.spend_micro_usd + totals.credit_micro_usd;
+  const unitUnderpricing = [...underpricingByModel.values()];
+  for (const row of unitUnderpricing) {
+    findings.push({
+      kind: "unit_underpriced",
+      detail: `${row.model_id}: ${row.requests} unit-priced request(s) cost ${row.gap_micro_usd} micro-USD more than their ledger charges.`,
+    });
+  }
+
+  // Count both directions for token charges. For unit charges, only provider cost above the charge
+  // contributes to drift. The normal unit-floor gap does not cause a refund or an alert.
+  const absoluteDrift = totals.spend_micro_usd + totals.credit_micro_usd + totals.unit_underpriced_micro_usd;
   const gatewayTotal = decisions.reduce(
     (sum, d) =>
       sum +
-      (d.outcome.outcome === "adjust"
+      (d.outcome.outcome === "adjust" || d.outcome.outcome === "unit_underpriced"
         ? d.outcome.gatewayMicroUsd
         : d.outcome.outcome === "in_agreement"
           ? d.outcome.microUsd
@@ -410,8 +428,9 @@ export async function runReconcile(args: ReconcileRunArgs): Promise<ReconcileRun
     already_applied: alreadyApplied,
     totals,
     drift_ratio: driftRatio,
-    drift_alert: driftRatio !== null && driftRatio > DRIFT_ALERT_RATIO,
+    drift_alert: totals.unit_underpriced > 0 || (driftRatio !== null && driftRatio > DRIFT_ALERT_RATIO),
     unmatched_ledger_rows: unmatched,
+    unit_underpricing_by_model: unitUnderpricing,
     findings,
   };
 
@@ -459,6 +478,8 @@ function emitRunLog(report: ReconcileReport): void {
     adjusted_credit: report.totals.adjusted_credit,
     spend_micro_usd: report.totals.spend_micro_usd,
     credit_micro_usd: report.totals.credit_micro_usd,
+    unit_underpriced: report.totals.unit_underpriced,
+    unit_underpriced_micro_usd: report.totals.unit_underpriced_micro_usd,
     applied: report.applied,
     already_applied: report.already_applied,
     skipped_no_request_id: report.totals.skipped_no_request_id,
@@ -487,6 +508,7 @@ function emitRunLog(report: ReconcileReport): void {
     dry_run: report.dry_run,
     drift_alert: report.drift_alert,
     drift_ratio: report.drift_ratio,
+    unit_underpricing_by_model: report.unit_underpricing_by_model,
     unrecorded_spend_rows: report.totals.skipped_no_ledger_row,
     account_mismatch_rows: report.totals.skipped_account_mismatch,
     zero_cost_rows: report.totals.skipped_zero_cost,

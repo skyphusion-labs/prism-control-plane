@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.4.1] - 2026-12-10
+
+Two billing fixes for unit-priced models. No migration, no new binding.
+
+### Fixed
+
+- **FLUX needs a verified unit rate (skyphusion-labs/prism-control-plane#168, closes skyphusion-labs/prism-control-plane#164).**
+  A FLUX model is metered only when its unit rate is verified. Without one it reads as unpriced and the request is not charged at a guessed rate.
+- **The unit price is the charge of record (skyphusion-labs/prism-control-plane#170, closes skyphusion-labs/prism-control-plane#167).**
+  This is owner ruling Option A. Reconcile never credits down a unit-priced row and reports underpricing by model. This applies to metered rows only: an unmetered unit row has no charge of record and keeps the spend true-up. Chat keeps the two-way true-up. `RECONCILE_CRON_LIVE` is unchanged.
+
+### Code
+
+- `src/catalog.ts`, `src/meter.ts`, `src/nonchat-upstream.ts`, `src/routes/admin.ts` (#168)
+- `src/reconcile.ts`, `src/reconcile-run.ts`, `src/store.ts`, `src/store-d1.ts` (#170)
+- Dependency bumps: skyphusion-labs/prism-control-plane#171 (actions/setup-node) and skyphusion-labs/prism-control-plane#172 (npm minor and patch group).
+- `package.json` and `package-lock.json` 1.4.0 -> 1.4.1; `src/version.ts` VERSION.
+
 ## [1.4.0] - 2026-12-04
 
 Sprint 1 of PRISM-E1 (skyphusion-labs/prism#251). Two migrations: 0012 and 0013. Apply both before

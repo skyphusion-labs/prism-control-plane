@@ -1,6 +1,6 @@
 {
   "name": "prism-control-plane",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "description": "Metering and policy plane for commercial Prism: client keys, entitlements, usage ledger, and a metered proxy to Cloudflare AI Gateway / Workers AI (AGPL-3.0).",
   "license": "AGPL-3.0-only",
@@ -25,12 +25,12 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-pool-workers": "^0.23.0",
-    "@cloudflare/workers-types": "^5.20261128.1",
+    "@cloudflare/workers-types": "^5.20261205.1",
     "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^4.1.12",
     "typescript": "^7.0.2",
     "vitest": "^4.1.10",
-    "wrangler": "^4.169.0"
+    "wrangler": "^4.171.1"
   },
   "overrides": {
     "undici": "7.30.1",

@@ -476,7 +476,7 @@ export function buildImageParams(
 
   if (modelId.startsWith("@cf/black-forest-labs/flux-1-schnell")) {
     // Pure t2i on Workers AI; no image-input schema. Ignore ref if client sent one.
-    return { prompt, width: 512, height: 512, steps: 4 };
+    return { prompt: prompt.slice(0, 2048), steps: 4 };
   }
   if (modelId.startsWith("@cf/black-forest-labs/flux-2")) {
     // Multi-reference family: CF requires multipart at run time (toFlux2MultipartParams).

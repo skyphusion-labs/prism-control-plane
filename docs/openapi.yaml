@@ -839,7 +839,8 @@ components:
 
 
         THE MONTH IS PUBLISHED TWICE for metering: period_micro_usd is the local estimate;
-        period_reconciled_micro_usd is corrected against AI Gateway cost.
+        period_reconciled_micro_usd includes AI Gateway adjustments for token-priced requests.
+        Unit-priced requests keep their original ledger charge.
       properties:
         credit_micro_usd:
           type: integer

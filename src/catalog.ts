@@ -166,6 +166,8 @@ export interface CatalogEntry {
    * Chat entries leave this null (they use `price`).
    */
   unitPrice: UnitPrice | null;
+  /** The catalog explicitly permits a zero unit rate for this model. */
+  freeUnitPrice?: boolean;
   /** Non-token published rates. Disclosure; money math uses unitPrice. */
   publishedRates: readonly UnitRate[];
 }
@@ -1071,7 +1073,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 0, unit: "request", pricedAt: PRICED_AT },
+    unitPrice: null,
     publishedRates: [],
   },
   {
@@ -1084,7 +1086,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 0, unit: "request", pricedAt: PRICED_AT },
+    unitPrice: null,
     publishedRates: [],
   },
   {
@@ -1097,7 +1099,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     streaming: false,
     maxOutputTokens: null,
     price: null,
-    unitPrice: { microUsdPerUnit: 0, unit: "request", pricedAt: PRICED_AT },
+    unitPrice: null,
     publishedRates: [],
   },
   {
@@ -1503,7 +1505,15 @@ export function spendable(
   if (entry.modality === "chat") {
     return (tokenOverride ?? entry.price) !== null;
   }
-  return (unitOverride ?? entry.unitPrice) !== null;
+  return isUsableUnitPrice(entry, unitOverride ?? entry.unitPrice);
+}
+
+export function isUsableUnitPrice(
+  entry: CatalogEntry,
+  price: UnitPrice | null,
+): price is UnitPrice {
+  if (price === null || !Number.isSafeInteger(price.microUsdPerUnit)) return false;
+  return price.microUsdPerUnit > 0 || (price.microUsdPerUnit === 0 && entry.freeUnitPrice === true);
 }
 
 /**
@@ -1575,9 +1585,11 @@ export function publicModel(
   unitOverride?: UnitPrice | null,
 ): Record<string, unknown> {
   const tOverride = tokenOverride ?? null;
-  const uOverride = unitOverride ?? null;
   const price = tOverride ?? entry.price;
-  const unit = uOverride ?? entry.unitPrice;
+  // A resolved null means the meter rejected the rate, including an invalid override.
+  const candidate = unitOverride === undefined ? entry.unitPrice : unitOverride;
+  const unit = isUsableUnitPrice(entry, candidate) ? candidate : null;
+  const hasUnitOverride = !!unit && unit !== entry.unitPrice;
   return {
     id: entry.id,
     display_name: entry.displayName,
@@ -1586,7 +1598,7 @@ export function publicModel(
     tier: entry.tier,
     streaming: entry.streaming,
     max_output_tokens: entry.maxOutputTokens,
-    spendable: spendable(entry, tOverride, uOverride),
+    spendable: entry.modality === "chat" ? price !== null : DOOR_MODALITIES.has(entry.modality) && unit !== null,
     // Client hints for pickers (not entitlement). image-input = accepts a reference image.
     capabilities: capabilitiesFor(entry),
     price:
@@ -1605,7 +1617,7 @@ export function publicModel(
             micro_usd_per_unit: unit.microUsdPerUnit,
             unit: unit.unit,
             priced_at: unit.pricedAt,
-            source: uOverride ? "operator" : "cloudflare",
+            source: hasUnitOverride ? "operator" : "cloudflare",
           },
     published_rates: entry.publishedRates.map((rate) => ({
       unit: rate.unit,
