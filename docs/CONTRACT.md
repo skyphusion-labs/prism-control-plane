@@ -797,6 +797,32 @@ The request MAY carry `"revoke_other_keys": true`. The user chooses it, for exam
 device. All the account's other keys are then revoked, instead of only the least recently used one
 at the cap.
 
+**The `web` door revokes on every repeat signup.** A repeat signup on the `web` door ALWAYS revokes
+every other key of the account, in the same D1 batch that creates the new key. This is a server rule
+and not a request field: a `web` request has no `revoke_other_keys` field and the plane refuses it
+as an unknown field. Reason: a lost response or a lost encryption key at the playground mints a new
+key, and the playground only ever holds one. The old keys must not stay live until a cap evicts
+them.
+
+**The `web` subject.** The subject is the playground's immutable user id. The plane can not verify
+it, because the only proof is the caller's credential. It accepts ONLY `usr_` followed by exactly 24
+lowercase hex characters (96 random bits). Anything else is `400 invalid_request`. The plane stores
+`HMAC-SHA256(key, "playground:" || subject)`, hex, and never the subject.
+
+**HMAC key versions.** `SIGNUP_HMAC_SECRETS` is a Worker secret holding one or more versioned keys,
+`<version>:<secret>` separated by commas. The first key is current. Every key in the list is live.
+The subject row stores the key version that made its hash. A lookup computes the hash under EVERY
+live version and matches any of them. A changed or rotated secret therefore does not make a known
+subject look new, which would be a second trial for every user. Remove a version from the list only
+after no row needs it.
+
+**A `web` subject closes for good.** A `usr_` id is never reused by the playground, so a signup for a
+subject whose account was closed is refused with `403 forbidden`. Nothing is created. On the `web`
+door the kept subject row is a tombstone that has no trial value: a deleted user who signs up again
+is a new `usr_` id, so the row stops no farming and holds only the closed date to the day. It is
+input to open decision 4 below: for the `web` door the row could be deleted with no loss of control,
+and it is kept only so that a second close answers 200 and a signup for a closed id is refused.
+
 #### Later grant
 
 A subject whose row records no trial (the first signup ended in a retryable reason) can get the trial
@@ -831,6 +857,9 @@ the response would mean storing the key in plain text. The natural key is the su
 | 429 | `rate_limited` | After `retry-after` | Over a signup or challenge limit. |
 | 503 | `signup_closed` | Later | Signup is off, or a launch gate is not met (see "Launch gates"). |
 | 503 | `unavailable` | Bounded | A dependency the plane needs is down: the nonce store, the HMAC secret, the identity provider's key set. Nothing was minted. |
+| 413 | `payload_too_large` | No | The body is over 4 KiB. |
+| 404 | `not_found` | No | `POST /v1/signup/close` only: no `web` account has that subject. |
+| 501 | `not_implemented` | No | `provider` is `apple` or `google`, or the route is `POST /v1/signup/challenge`. The door is not built. Nothing was written. |
 
 The user-facing refusals of credit are NOT errors. They are `trial.reason` on a `201`.
 
@@ -889,6 +918,41 @@ The order is part of the contract, because cheap refusals must come before costl
 A failure in step 8 does not stop the signup. Steps 1 to 7 failing means no account at all. The
 budget is claimed only by a request that already passed its proof, so signups with a valid
 identity and no valid proof can not spend the day's budget.
+
+"Fail open for accounts" applies only to a request whose own proof verified. An unverified
+mobile request gets no account, not even a zero-credit one.
+
+#### Order of checks, `web` door
+
+The `web` door has no ID token, no nonce and no attestation. Steps 4, 5, 8b, 8d and 8f above do not
+run for it, and it has its own order. This order is part of the contract, and a test pins each step.
+
+1. Size cap on the body (4 KiB, `413`). Parse. Refuse unknown fields. A `provider` of `apple` or
+   `google` is refused here with `501 not_implemented`, and so is every call to
+   `POST /v1/signup/challenge`. Nothing is written. Those doors are built in
+   skyphusion-labs/prism-control-plane#136.
+2. Flood limit by IP prefix, for a caller with no well-formed `pcs_` credential (see "Limits and
+   budget").
+3. Launch gates for the `web` door (see "Launch gates"). A closed door answers `503 signup_closed`
+   WITH a credential and WITHOUT one. No credential is read before this step.
+4. The credential. Missing, malformed, unknown, revoked or wrong: `401 unauthenticated`. A
+   well-formed credential that fails is charged to the flood limit of step 2.
+5. Credential limits: the credential's per-hour limit, then the global signup rate. `429
+   rate_limited`.
+6. Subject format: `usr_` followed by 24 lowercase hex characters. Otherwise `400 invalid_request`.
+7. Per-subject limit: at most 3 key mints per subject per day. `429 rate_limited`.
+8. Look up the subject under every live HMAC key version. A closed subject is refused with
+   `403 forbidden`. An open subject takes the repeat path. An unknown subject is new.
+9. Trial gates. These do not stop the signup:
+   - 8a: the trial offer. The amount is above 0, the stop switch is not on (the switch is built in
+     skyphusion-labs/prism-control-plane#143; until then `TRIAL_CREDIT_MICRO_USD_WEB` of 0 is the
+     only way to pause trials), and the trial grant gate holds (see "Launch gates").
+   - 8c: budget READ for the `web` door, the total and the credential. No write.
+   - 8e: the atomic budget CLAIM, for the same three.
+   - 8g: one D1 batch: the account, the subject row, the client and the trial grant.
+   Steps 8b, 8d and 8f do not apply to the `web` door.
+10. A stop in step 9 writes the account (or keeps it) with no grant and returns
+    `trial.granted: false`.
 
 ### Attestation
 
@@ -974,13 +1038,25 @@ in "Data kept". Config is by deploy setting, and every value has a safe default 
 | Control | Rule | Result |
 | --- | --- | --- |
 | Challenge flood | 20 per hour per IP prefix, and `CHALLENGE_GLOBAL_PER_MINUTE` across all callers | `429 rate_limited` |
-| Signup flood | 5 per hour per IP prefix | `429 rate_limited` |
-| Global signup rate | `SIGNUP_GLOBAL_PER_MINUTE` across all callers | `429 rate_limited` |
+| Signup flood | 5 per hour per IP prefix, for a caller that has not yet passed the credential check (see below) | `429 rate_limited` |
+| Global signup rate | `SIGNUP_GLOBAL_PER_MINUTE` across all callers. Unset is 0, which keeps the door closed. | `429 rate_limited` |
 | Per subject | 3 key mints per day; one trial ever | extra mints `429`; trial `subject_already_used` |
-| Per `web` credential | its own per-hour limit and daily grant cap | `429`; `budget_exhausted` |
+| Per `web` credential | its own per-hour limit (`SIGNUP_WEB_CREDENTIAL_PER_HOUR`) and daily grant cap (`SIGNUP_WEB_CREDENTIAL_DAILY_GRANTS`). Both unset is 0. | `429`; `budget_exhausted` |
+| Close, per `web` credential | `SIGNUP_WEB_CLOSE_PER_HOUR` (default 30) | `429 rate_limited` |
 | Daily trial budget | micro-USD granted per UTC day, per door and in total | zero-credit account, `budget_exhausted` |
 | Stop switch | operator route and stored flag; unreadable means off | zero-credit account, `trials_paused` |
 
+- **The IP limit on the `web` door.** The caller of the `web` door is the playground Worker. The
+  address the plane sees is the playground's egress, not the user's, so a per-address limit would
+  either stop every web signup after 5 an hour or key on a value the caller sets. The rule is:
+  the IP prefix limit applies only to a caller that has not yet passed the credential check. A
+  request with no `pcs_` credential, or with a malformed one, is charged to its prefix at step 2. A
+  well-formed `pcs_` credential that then fails verification is charged to the same prefix at the
+  credential step. After a `pcs_` credential verifies, the only limits are the credential's per-hour
+  limit and the global signup rate. **The plane takes no client address from the playground.** It
+  reads no forwarded header and no body field for a user's address, and a request can not lower its
+  own limit by sending one. The per-user /64 limit lives in the playground
+  (skyphusion-labs/prism#280).
 - **IP prefix** means the full address for IPv4 and the /64 for IPv6. One home line holds 2^64 IPv6
   addresses, so a limit on the full address is no limit.
 - The IP prefix is hashed with a salt that rotates daily before it becomes a bucket key. No
@@ -1093,8 +1169,10 @@ they act:
 
 ### Launch gates
 
-`POST /v1/signup` answers `503 signup_closed` unless all of these hold, and `GET /health/deep`
-reports which one does not:
+`POST /v1/signup` answers `503 signup_closed` unless all of these hold FOR THE DOOR THE REQUEST USES,
+and `GET /health/deep` reports which one does not (under `launch_gates.signup`). Gates 1, 2 and 4 are
+common. Gate 3 differs per door. The `web` door has no nonce store and no verifier secret, so it does
+not wait on them.
 
 1. `SIGNUP_ENABLED` is `true`. The default is off.
 2. Scheduled reconcile is live AND working (skyphusion-labs/prism-control-plane#148). The flag
@@ -1107,8 +1185,28 @@ reports which one does not:
    First live run: the first live run starts at the dry-run watermark. Before the flip, read one dry
    report that covers the whole window to be reconciled (up to 7 days), and read its `zero_cost`
    and `skipped_*` counts. A live run cannot be undone by this plane.
-3. The HMAC secret, the nonce store, and the verifier secrets for the door are present.
+3. The secrets and settings for the door are present.
+   - Mobile doors: the HMAC secret, the nonce store, and the verifier secrets for the door.
+   - `web` door: the HMAC secret (`SIGNUP_HMAC_SECRETS`, see "Identity and repeat signup"); the
+     signup plan exists (`TRIAL_PLAN_ID`, default `trial`) and has `signup_credit_micro_usd` 0, so
+     the door grants no credit outside the trial controls; `SIGNUP_GLOBAL_PER_MINUTE` and
+     `SIGNUP_WEB_CREDENTIAL_PER_HOUR` are above 0.
 4. `SIGNUP_ATTEST_MODE` is not set on a deployment where `ENVIRONMENT` is not exactly `lab`.
+
+Close is NOT behind these gates (see "`POST /v1/signup/close`"). Deletion must work on a closed door.
+
+**The trial grant gate.** This is a gate on the GRANT, not on signup. Account creation does not wait
+on it. With `TRIAL_CREDIT_MICRO_USD_WEB` above 0, the plane grants a trial only if ALL of these hold:
+
+- plan `TRIAL_PLAN_ID` exists with `max_in_flight` = 1;
+- admission holds are on (see "The trial plan and trial credit");
+- trial grants expire (`credit_grants.kind` and `expires_at`).
+
+Otherwise the response says `trial.granted: false` with reason `trials_paused`, and
+`GET /health/deep` says which condition fails (`launch_gates.signup.trial.reasons`). The three
+conditions are built in skyphusion-labs/prism-control-plane#144 and #147. Until they land, the gate
+can not pass and the `web` door grants no trial, whatever the deploy settings say. These two issues
+are prerequisites for opening production signup.
 
 ### Keys
 
@@ -1124,6 +1222,50 @@ reports which one does not:
   revoking it from another key, or by signing in again.
 - Job ownership follows the account and not the client, so a revoked or rotated key does not strand
   paid work (skyphusion-labs/prism-control-plane#149).
+
+### `POST /v1/signup/close`
+
+Closes the account of one playground user. The `web` door only. Auth is `Authorization: Bearer
+pcs_...` and nothing else: a `pcp_` key and the operator token are refused.
+
+Request:
+
+```json
+{ "subject": "usr_0123456789abcdef01234567" }
+```
+
+Response `200`:
+
+```json
+{ "closed": true, "already_closed": false }
+```
+
+- **Not behind the signup launch gates.** Deletion must work when `SIGNUP_ENABLED` is `false`, when
+  trials are paused and when the budget is spent. Close needs a verified credential, the HMAC
+  secret and D1. Without the HMAC secret it answers `503 unavailable`, because it can not find the
+  subject.
+- **Idempotent.** An account that is already closed answers `200` with `"already_closed": true`.
+  A second close is never an error. It makes no write.
+- **Unknown subject:** `404 not_found`. No account of this door has that subject. The playground
+  treats `404` as "nothing to close" and stops retrying.
+- **App-door subject:** refused. Close finds an account only through the pair `(playground,
+  subject)`, so a Sign in with Apple or Google subject never matches. If a matching row ever points
+  at an account whose door is not `web`, the answer is `403 forbidden` and nothing is changed. The
+  credential can not close an app account.
+- **Bad subject format:** `400 invalid_request`. An unknown field is `400`. A body over 4 KiB is
+  `413`.
+- **Rate limit:** `SIGNUP_WEB_CLOSE_PER_HOUR` per credential (default 30), because closing
+  forfeits credit. `429 rate_limited`.
+- **Effect:** revokes every key of the account, sets `closed_at`, deletes the account label and the
+  client labels and platform strings, and unlinks the account from the subject row. Remaining trial
+  and prepaid credit is forfeited. The usage ledger keeps its rows (counts only). The account then
+  refuses every route.
+- **Order of checks:** size and parse; flood limit (as for signup); credential; close limit;
+  subject format; subject lookup; close.
+- **The playground calls close BEFORE its own cascade.** If close fails, the user's deletion still
+  completes locally and the playground keeps a pending-close row (the `usr_` id and a date, nothing
+  else) and retries it on a write path. The privacy notice says so
+  (skyphusion-labs/prism#281). The plane has no cron-driven retry for this and does not need one.
 
 ### The playground credential
 
