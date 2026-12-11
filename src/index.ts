@@ -28,8 +28,11 @@ import type { ControlPlaneStore } from "./store";
 import {
   handleCreateAccount,
   handleCreateEnrollment,
+  handleCreateSignupCredential,
   handleGrantCredit,
+  handleListSignupCredentials,
   handleRevokeClient,
+  handleRevokeSignupCredential,
   handleSetModelPrice,
   handleUnsuspendAccount,
   handleUpsertPlan,
@@ -54,6 +57,7 @@ import {
   matchMediaIngress,
 } from "./routes/media";
 import { handleEnroll } from "./routes/clients";
+import { handleSignup, handleSignupChallenge, handleSignupClose } from "./routes/signup";
 import { handleDeepHealth, handleHealth, SERVICE_NAME } from "./routes/health";
 import {
   handleCreateSttSession,
@@ -77,6 +81,7 @@ export { PlaneLongRunWorkflow } from "./routes/longrun-workflow";
 const REVOKE_CLIENT_PATH = /^\/admin\/clients\/([A-Za-z0-9_-]{1,64})\/revoke$/;
 const CREDIT_PATH = /^\/admin\/accounts\/([A-Za-z0-9_-]{1,64})\/credits$/;
 const UNSUSPEND_PATH = /^\/admin\/accounts\/([A-Za-z0-9_-]{1,64})\/unsuspend$/;
+const REVOKE_SIGNUP_CREDENTIAL_PATH = /^\/admin\/signup-credentials\/([0-9a-f]{16})\/revoke$/;
 
 /**
  * The upstream credential source for this deployment, or null when it cannot issue one at all.
@@ -165,6 +170,10 @@ async function routeRequest(ctx: Ctx, request: Request): Promise<Response> {
   }
 
   if (method === "POST" && path === "/v1/clients") return await handleEnroll(ctx, request);
+  // Self-signup, WEB DOOR ONLY (#135, #160). Apple and Google doors and the challenge answer 501.
+  if (method === "POST" && path === "/v1/signup") return await handleSignup(ctx, request);
+  if (method === "POST" && path === "/v1/signup/close") return await handleSignupClose(ctx, request);
+  if (method === "POST" && path === "/v1/signup/challenge") return handleSignupChallenge(ctx);
   if (method === "GET" && path === "/v1/me") return await handleMe(ctx, request);
   if (method === "GET" && path === "/v1/models") return await handleModels(ctx, request);
   if (method === "GET" && path === "/v1/usage") return await handleUsage(ctx, request);
@@ -208,6 +217,16 @@ async function routeRequest(ctx: Ctx, request: Request): Promise<Response> {
   if (method === "POST" && path === "/admin/reconcile") return await handleReconcile(ctx, request);
   if (method === "POST" && path === "/admin/catalog/refresh") {
     return await handleCatalogRefresh(ctx, request);
+  }
+  if (method === "POST" && path === "/admin/signup-credentials") {
+    return await handleCreateSignupCredential(ctx, request);
+  }
+  if (method === "GET" && path === "/admin/signup-credentials") {
+    return await handleListSignupCredentials(ctx, request);
+  }
+  const revokeSignupCredential = method === "POST" ? REVOKE_SIGNUP_CREDENTIAL_PATH.exec(path) : null;
+  if (revokeSignupCredential) {
+    return await handleRevokeSignupCredential(ctx, request, revokeSignupCredential[1]);
   }
   const revokeClient = method === "POST" ? REVOKE_CLIENT_PATH.exec(path) : null;
   if (revokeClient) return await handleRevokeClient(ctx, request, revokeClient[1]);

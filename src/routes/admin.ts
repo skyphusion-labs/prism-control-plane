@@ -17,6 +17,7 @@ import { bearerFromRequest } from "../auth";
 import { findModel, METER_UNITS, type MeterUnit } from "../catalog";
 import { errorResponse, jsonResponse, readJsonBody } from "../http";
 import { parseTiers, planFromRow, publicPlan } from "../plans";
+import { mintSignupCredential } from "../signup-credential";
 import type { Ctx } from "./shared";
 
 /** Plan ids are operator-chosen stable keys, not opaque random. Keep them boring. */
@@ -338,6 +339,58 @@ export async function handleRevokeUserToken(
       "Cloudflare refused the revocation. The credential may still be live; retry, or revoke it in the dashboard.",
     );
   }
+}
+
+/**
+ * POST /admin/signup-credentials { label? } -- mint a playground credential (`pcs_...`, #160).
+ *
+ * The plaintext key is in THIS response and nowhere else, ever: only its SHA-256 is stored. Two credentials
+ * may be active at once, so rotation is mint, deploy the new one to the playground, then revoke the old
+ * one. It works whether or not signup is open: minting a credential opens nothing by itself.
+ */
+export async function handleCreateSignupCredential(ctx: Ctx, request: Request): Promise<Response> {
+  const gate = await requireOperator(ctx, request);
+  if (!gate.ok) return gate.response;
+
+  const body = await readJsonBody(request);
+  if (!body.ok) return errorResponse(ctx.requestId, body.code, body.message);
+  const raw = (body.value ?? {}) as Record<string, unknown>;
+  if (raw.label !== undefined && (typeof raw.label !== "string" || raw.label.length > 64)) {
+    return errorResponse(ctx.requestId, "invalid_request", '"label" must be a string of at most 64 characters.');
+  }
+  const minted = await mintSignupCredential();
+  const label = typeof raw.label === "string" ? raw.label : null;
+  await ctx.store.createSignupCredential({ id: minted.id, secret_hash: minted.secretHash, label });
+  return jsonResponse(
+    ctx.requestId,
+    { id: minted.id, key: minted.key, door: "web", label },
+    { status: 201 },
+  );
+}
+
+/** GET /admin/signup-credentials -- ids, labels and times. Never a secret or its hash. */
+export async function handleListSignupCredentials(ctx: Ctx, request: Request): Promise<Response> {
+  const gate = await requireOperator(ctx, request);
+  if (!gate.ok) return gate.response;
+  const rows = await ctx.store.listSignupCredentials();
+  return jsonResponse(ctx.requestId, {
+    credentials: rows.map((r) => ({
+      id: r.id,
+      door: r.door,
+      label: r.label,
+      created_at: r.created_at,
+      last_used_at: r.last_used_at,
+      revoked_at: r.revoked_at,
+    })),
+  });
+}
+
+/** POST /admin/signup-credentials/:id/revoke -- idempotent; `revoked` says whether THIS call did it. */
+export async function handleRevokeSignupCredential(ctx: Ctx, request: Request, id: string): Promise<Response> {
+  const gate = await requireOperator(ctx, request);
+  if (!gate.ok) return gate.response;
+  const revoked = await ctx.store.revokeSignupCredential(id);
+  return jsonResponse(ctx.requestId, { id, revoked });
 }
 
 /** POST /admin/enrollments { account_id, ttl_minutes?, note? } */

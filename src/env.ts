@@ -126,6 +126,36 @@ export interface Env {
   /** Operator bearer. UNSET = no operator surface at all (every /admin/* route answers 503). */
   ADMIN_TOKEN?: string;
 
+  // ---- web signup door (#135, #160). EVERY value below is closed when unset or invalid. ----
+
+  /** The literal "true" opens signup (launch gate 1). Default off. */
+  SIGNUP_ENABLED?: string;
+  /**
+   * Worker SECRET. Versioned HMAC keys for the subject hash: `<version>:<secret>,<version>:<secret>`.
+   * The first is current; every listed key is live for lookup. Never in `[vars]`, never logged.
+   */
+  SIGNUP_HMAC_SECRETS?: string;
+  /** Signups per minute across all callers. Unset or 0 closes the web door. */
+  SIGNUP_GLOBAL_PER_MINUTE?: string;
+  /** Signups per hour for ONE pcs_ credential. Unset or 0 closes the web door. */
+  SIGNUP_WEB_CREDENTIAL_PER_HOUR?: string;
+  /** Trial grants per UTC day for ONE pcs_ credential. Unset or 0 means it grants none. */
+  SIGNUP_WEB_CREDENTIAL_DAILY_GRANTS?: string;
+  /** Closes per hour for ONE pcs_ credential. Default 30. Close is not behind the launch gates. */
+  SIGNUP_WEB_CLOSE_PER_HOUR?: string;
+  /** Trial credit for the web door, integer micro-USD. Unset or 0 grants no trial. */
+  TRIAL_CREDIT_MICRO_USD_WEB?: string;
+  /** Daily trial budget for the web door, micro-USD. Unset or 0 grants no trial. */
+  TRIAL_BUDGET_MICRO_USD_WEB?: string;
+  /** Daily trial budget across all doors, micro-USD. Unset or 0 grants no trial. */
+  TRIAL_BUDGET_MICRO_USD_TOTAL?: string;
+  /** Days a trial grant lives (default 30). Read only when trial grants expire (cp#147). */
+  TRIAL_EXPIRY_DAYS?: string;
+  /** Exactly "lab" marks a lab deployment. Anything else, or unset, counts as production. */
+  ENVIRONMENT?: string;
+  /** Mobile attestation lab mode. On a deployment that is not exactly `lab`, setting it closes signup. */
+  SIGNUP_ATTEST_MODE?: string;
+
   /**
    * Cron-only: set to the literal string "true" to allow scheduled reconcile to write money
    * (advance watermark + usage_adjustments). Absent or any other value = dry-run only.

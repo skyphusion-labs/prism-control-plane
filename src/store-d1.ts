@@ -15,6 +15,8 @@ import type {
   PlanRow,
   RateBucket,
   ReconcileStateRow,
+  SignupCredentialRow,
+  SignupSubjectRow,
   UsageAdjustmentRow,
   UsageEvent,
   UsageEventKey,
@@ -23,7 +25,12 @@ import type {
 
 const ACCOUNT_COLUMNS =
   "id, plan_id, label, created_at, suspended_at, suspended_reason, unmetered_reset_at, " +
-  "credit_micro_usd, spent_micro_usd";
+  "credit_micro_usd, spent_micro_usd, door, closed_at";
+
+const SIGNUP_SUBJECT_COLUMNS =
+  "provider, subject_hash, hmac_version, door, account_id, trial_granted, trial_reason, created_at, closed_on";
+
+const SIGNUP_CREDENTIAL_COLUMNS = "id, secret_hash, door, label, created_at, last_used_at, revoked_at";
 
 const USAGE_EVENT_COLUMNS =
   "id, request_id, account_id, client_id, model_id, period_key, input_tokens, output_tokens, " +
@@ -824,6 +831,242 @@ export function d1Store(db: D1Database): ControlPlaneStore {
       await db.prepare(`SELECT COUNT(*) AS n FROM async_jobs`).first<{ n: number }>();
       // Migration 0011 in-flight slots (#100). Without it every spend door fails closed with 503.
       await db.prepare(`SELECT COUNT(*) AS n FROM inflight_slots`).first<{ n: number }>();
+      // Migration 0014 web signup door. Without it signup and close fail on first use.
+      await db.prepare(`SELECT COUNT(*) AS n FROM signup_subjects`).first<{ n: number }>();
+      await db.prepare(`SELECT COUNT(*) AS n FROM signup_credentials`).first<{ n: number }>();
+      await db.prepare(`SELECT COUNT(*) AS n FROM signup_budget`).first<{ n: number }>();
+    },
+
+    async getSignupSubject(provider, hashes) {
+      if (hashes.length === 0) return null;
+      const marks = hashes.map(() => "?").join(", ");
+      return await db
+        .prepare(
+          `SELECT ${SIGNUP_SUBJECT_COLUMNS} FROM signup_subjects
+            WHERE provider = ? AND subject_hash IN (${marks}) LIMIT 1`,
+        )
+        .bind(provider, ...hashes)
+        .first<SignupSubjectRow>();
+    },
+
+    /**
+     * One batch, so the account, the subject row, the grant and the key land together or not at all. The
+     * subject row is a plain INSERT on a primary key: a second concurrent first signup for the same
+     * subject fails the whole batch (and so creates no account), and the caller re-reads the row.
+     */
+    async createSignupAccount(args) {
+      const statements = [
+        db
+          .prepare(
+            `INSERT INTO signup_subjects (provider, subject_hash, hmac_version, door, account_id, trial_granted, trial_reason)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            args.subject.provider,
+            args.subject.subject_hash,
+            args.subject.hmac_version,
+            args.door,
+            args.account_id,
+            args.trial ? 1 : 0,
+            args.trial ? null : args.subject.trial_reason,
+          ),
+        db
+          .prepare(`INSERT INTO accounts (id, plan_id, label, credit_micro_usd, door) VALUES (?, ?, NULL, ?, ?)`)
+          .bind(args.account_id, args.plan_id, args.trial?.micro_usd ?? 0, args.door),
+      ];
+      if (args.trial) {
+        statements.push(
+          db
+            .prepare(
+              `INSERT INTO credit_grants (id, account_id, micro_usd, idempotency_key, note)
+               VALUES (?, ?, ?, ?, 'web door trial grant')`,
+            )
+            .bind(args.trial.grant_id, args.account_id, args.trial.micro_usd, args.trial.idempotency_key),
+        );
+      }
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO clients (id, account_id, key_id, secret_hash, label, platform)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            args.client.id,
+            args.client.account_id,
+            args.client.key_id,
+            args.client.secret_hash,
+            args.client.label,
+            args.client.platform,
+          ),
+      );
+      await db.batch(statements);
+    },
+
+    async addSignupKey(args) {
+      const statements = [
+        db
+          .prepare(
+            `INSERT INTO clients (id, account_id, key_id, secret_hash, label, platform)
+             VALUES (?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            args.client.id,
+            args.client.account_id,
+            args.client.key_id,
+            args.client.secret_hash,
+            args.client.label,
+            args.client.platform,
+          ),
+      ];
+      if (args.revoke_others) {
+        // Same batch as the insert, so there is no moment with two live keys and no moment with none.
+        statements.push(
+          db
+            .prepare(
+              `UPDATE clients SET revoked_at = datetime('now')
+                WHERE account_id = ? AND id != ? AND revoked_at IS NULL`,
+            )
+            .bind(args.account_id, args.client.id),
+        );
+      }
+      if (args.trial) {
+        statements.push(
+          db
+            .prepare(
+              `INSERT INTO credit_grants (id, account_id, micro_usd, idempotency_key, note)
+               VALUES (?, ?, ?, ?, 'web door trial grant (later grant)')`,
+            )
+            .bind(args.trial.grant_id, args.account_id, args.trial.micro_usd, args.trial.idempotency_key),
+          db
+            .prepare(`UPDATE accounts SET credit_micro_usd = credit_micro_usd + ? WHERE id = ?`)
+            .bind(args.trial.micro_usd, args.account_id),
+          db
+            .prepare(
+              `UPDATE signup_subjects SET trial_granted = 1, trial_reason = NULL
+                WHERE provider = ? AND subject_hash = ?`,
+            )
+            .bind(args.provider, args.subject_hash),
+        );
+      } else {
+        statements.push(
+          db
+            .prepare(
+              `UPDATE signup_subjects SET trial_reason = ?
+                WHERE provider = ? AND subject_hash = ? AND trial_granted = 0`,
+            )
+            .bind(args.trial_reason, args.provider, args.subject_hash),
+        );
+      }
+      await db.batch(statements);
+    },
+
+    async closeSignupAccount(args) {
+      const results = await db.batch([
+        db
+          .prepare(`UPDATE accounts SET closed_at = datetime('now'), label = NULL WHERE id = ? AND closed_at IS NULL`)
+          .bind(args.account_id),
+        db
+          .prepare(
+            `UPDATE clients SET revoked_at = COALESCE(revoked_at, datetime('now')), label = NULL, platform = NULL
+              WHERE account_id = ?`,
+          )
+          .bind(args.account_id),
+        // The unlink is the guard: only the call that finds the subject still linked reports a close.
+        db
+          .prepare(
+            `UPDATE signup_subjects SET account_id = NULL, closed_on = ?
+              WHERE provider = ? AND subject_hash = ? AND account_id = ?`,
+          )
+          .bind(args.day, args.provider, args.subject_hash, args.account_id),
+      ]);
+      return Boolean(results[2].meta.changes);
+    },
+
+    async getSignupCredential(id) {
+      return await db
+        .prepare(`SELECT ${SIGNUP_CREDENTIAL_COLUMNS} FROM signup_credentials WHERE id = ?`)
+        .bind(id)
+        .first<SignupCredentialRow>();
+    },
+
+    async listSignupCredentials() {
+      const r = await db
+        .prepare(`SELECT ${SIGNUP_CREDENTIAL_COLUMNS} FROM signup_credentials ORDER BY created_at, id`)
+        .all<SignupCredentialRow>();
+      return r.results ?? [];
+    },
+
+    async createSignupCredential(args) {
+      await db
+        .prepare(`INSERT INTO signup_credentials (id, secret_hash, label) VALUES (?, ?, ?)`)
+        .bind(args.id, args.secret_hash, args.label)
+        .run();
+    },
+
+    async revokeSignupCredential(id) {
+      const r = await db
+        .prepare(`UPDATE signup_credentials SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL`)
+        .bind(id)
+        .run();
+      return Boolean(r.meta.changes);
+    },
+
+    async touchSignupCredential(id) {
+      await db
+        .prepare(`UPDATE signup_credentials SET last_used_at = datetime('now') WHERE id = ?`)
+        .bind(id)
+        .run();
+    },
+
+    async readSignupBudget(day, scopes) {
+      if (scopes.length === 0) return {};
+      const marks = scopes.map(() => "?").join(", ");
+      const r = await db
+        .prepare(`SELECT scope, micro_usd, grants FROM signup_budget WHERE day = ? AND scope IN (${marks})`)
+        .bind(day, ...scopes)
+        .all<{ scope: string; micro_usd: number; grants: number }>();
+      const out: Record<string, { micro_usd: number; grants: number }> = {};
+      for (const row of r.results ?? []) out[row.scope] = { micro_usd: row.micro_usd, grants: row.grants };
+      return out;
+    },
+
+    async claimSignupBudget(day, claims) {
+      if (claims.length === 0) return { ok: true };
+      // Rows first, then ONE conditional UPDATE per scope. The WHERE clause is the cap: an UPDATE that
+      // would pass a cap matches no row and `changes` is 0, which is a refusal.
+      const results = await db.batch([
+        ...claims.map((c) =>
+          db.prepare(`INSERT OR IGNORE INTO signup_budget (day, scope) VALUES (?, ?)`).bind(day, c.scope),
+        ),
+        ...claims.map((c) =>
+          db
+            .prepare(
+              `UPDATE signup_budget SET micro_usd = micro_usd + ?1, grants = grants + ?2
+                WHERE day = ?3 AND scope = ?4
+                  AND (?5 IS NULL OR micro_usd + ?1 <= ?5)
+                  AND (?6 IS NULL OR grants + ?2 <= ?6)`,
+            )
+            .bind(c.micro_usd, c.grants, day, c.scope, c.max_micro_usd, c.max_grants),
+        ),
+      ]);
+      const updates = results.slice(claims.length);
+      const refused = claims.findIndex((_, i) => !updates[i].meta.changes);
+      if (refused < 0) return { ok: true };
+      // Give back what the other scopes took. A refusal must not leave a spent claim behind.
+      const taken = claims.filter((_, i) => updates[i].meta.changes);
+      if (taken.length > 0) {
+        await db.batch(
+          taken.map((c) =>
+            db
+              .prepare(
+                `UPDATE signup_budget SET micro_usd = micro_usd - ?, grants = grants - ?
+                  WHERE day = ? AND scope = ?`,
+              )
+              .bind(c.micro_usd, c.grants, day, c.scope),
+          ),
+        );
+      }
+      return { ok: false, scope: claims[refused].scope };
     },
 
     async claimInflightSlot(c) {

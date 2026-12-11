@@ -23,6 +23,7 @@ import { gatewayConfig, perUserModeRequested } from "../env";
 import { jsonResponse } from "../http";
 import { evaluateReconcileGate } from "../reconcile-gate";
 import { reconcileCronLive } from "../scheduled";
+import { evaluateWebSignupGates } from "../signup-gates";
 import { VERSION } from "../version";
 import type { Ctx } from "./shared";
 
@@ -120,6 +121,29 @@ export async function handleDeepHealth(ctx: Ctx): Promise<Response> {
       error: String(err instanceof Error ? err.message : err).slice(0, 200),
     });
   }
+  // The SIGNUP launch gates for the web door (docs/CONTRACT.md, "Launch gates"), REPORTED AND NOT FAILED for
+  // the same reason as the reconcile gate: a closed door is the legitimate default and must not turn
+  // readiness red. `reasons` says which gate is unmet; `trial.paused_reasons` says why a trial is not
+  // granted even when the door is open (finding D1). Reasons only: no setting values, no secrets, no counts.
+  let signupGate: unknown = null;
+  try {
+    const verdict = await evaluateWebSignupGates(ctx, { full: true });
+    signupGate = {
+      door: "web",
+      open: verdict.open,
+      reasons: verdict.reasons,
+      trial: {
+        grantable: verdict.trial.grantable,
+        paused_reasons: verdict.trial.paused_reasons,
+        budget_reasons: verdict.trial.budget_reasons,
+      },
+    };
+  } catch (err) {
+    console.error("health signup gate read failed", {
+      event: "health.signup_gate_failed",
+      error: String(err instanceof Error ? err.message : err).slice(0, 200),
+    });
+  }
   return jsonResponse(
     ctx.requestId,
     {
@@ -127,7 +151,7 @@ export async function handleDeepHealth(ctx: Ctx): Promise<Response> {
       service: SERVICE_NAME,
       version: VERSION,
       checks,
-      launch_gates: { reconcile: reconcileGate },
+      launch_gates: { reconcile: reconcileGate, signup: signupGate },
     },
     { status: ok ? 200 : 503 },
   );

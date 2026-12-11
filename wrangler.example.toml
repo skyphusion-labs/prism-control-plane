@@ -102,6 +102,29 @@ AI_GATEWAY_ID = "prism-proxy"
 # (docs/CONTRACT.md, Money semantics), so raising it raises what an account can overshoot.
 # MAX_IN_FLIGHT_PER_ACCOUNT = "4"
 
+# ---- Web signup door (prism-control-plane#135, #160). SHIPS CLOSED. ----
+#
+# POST /v1/signup (provider "playground") and POST /v1/signup/close, called server to server by the
+# playground Worker with a pcs_ credential. Every value below is the CLOSED direction, and an unset or
+# invalid value reads as 0. docs/CONTRACT.md, "Self-signup", is the contract. GET /health/deep names
+# the gate that is unmet under launch_gates.signup.
+#
+# Opening production signup is NOT this file's job and needs, first: prism-control-plane#144 and #147
+# deployed (the trial grant gate, finding D1), the reconcile gate reading ok, and the owner's numbers.
+SIGNUP_ENABLED = "false"
+# Signups per minute across all callers, and per hour for ONE pcs_ credential. 0 keeps the door closed.
+SIGNUP_GLOBAL_PER_MINUTE = "0"
+SIGNUP_WEB_CREDENTIAL_PER_HOUR = "0"
+# Trial grants per UTC day for ONE credential. 0 means the credential grants none.
+SIGNUP_WEB_CREDENTIAL_DAILY_GRANTS = "0"
+# Closes per hour for ONE credential. Close is not behind the launch gates, so this is not 0.
+SIGNUP_WEB_CLOSE_PER_HOUR = "30"
+# Trial credit for the web door, and its daily budgets, in integer micro-USD (1 USD = 1000000). 0 grants
+# no trial. A trial is granted only if plan "trial" has max_in_flight = 1, holds are on and grants expire.
+TRIAL_CREDIT_MICRO_USD_WEB = "0"
+TRIAL_BUDGET_MICRO_USD_WEB = "0"
+TRIAL_BUDGET_MICRO_USD_TOTAL = "0"
+
 # Worker secrets (npx wrangler secret put <NAME>):
 #
 #   CF_AIG_TOKEN       The ONE account-scoped token for all inference and gateway log reads.
@@ -110,6 +133,15 @@ AI_GATEWAY_ID = "prism-proxy"
 #
 #   ADMIN_TOKEN        Operator bearer for /admin/*. UNSET means there is no operator surface at all
 #                      (every /admin route answers 503), by construction rather than by discipline.
+#
+#   SIGNUP_HMAC_SECRETS
+#                      Versioned keys for the signup subject hash: `v2:<secret>,v1:<secret>`. The first is
+#                      current; every listed key is live. Each secret is 32 or more characters of
+#                      [A-Za-z0-9_-]. Never in [vars]. Remove a version only after no row needs it.
+#
+# The pcs_ playground credential is NOT a Worker secret on this plane: it is minted by
+# POST /admin/signup-credentials and only its SHA-256 is stored in D1. The playground holds the plaintext
+# as its own Worker secret.
 
 # Lab only. Never set on production play-proxy (STORE_REDEEM_ACCEPT_VERIFIED_SANDBOX is off there too).
 # STORE_REDEEM_TRUST_DECODE = "true"
