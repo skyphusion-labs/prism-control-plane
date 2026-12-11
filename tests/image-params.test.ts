@@ -18,7 +18,6 @@ describe("imageAcceptsReference / capabilitiesFor", () => {
 
   it("does not mark pure t2i models as image-input", () => {
     expect(imageAcceptsReference("@cf/black-forest-labs/flux-1-schnell")).toBe(false);
-    expect(imageAcceptsReference("google/imagen-4")).toBe(false);
     expect(imageAcceptsReference("bytedance/seedream-5-pro")).toBe(false);
     expect(imageAcceptsReference("recraft/recraftv4")).toBe(false);
   });
@@ -94,12 +93,6 @@ describe("buildImageParams", () => {
     expect(p).toEqual({ prompt: "a cat", steps: 4 });
     expect(buildImageParams("@cf/black-forest-labs/flux-1-schnell", "x".repeat(3000)).prompt)
       .toHaveLength(2048);
-  });
-
-  it("uses Imagen-4 schema (aspect_ratio, no output_format)", () => {
-    const p = buildImageParams("google/imagen-4", "mountain lake");
-    expect(p).toEqual({ prompt: "mountain lake", aspect_ratio: "1:1" });
-    expect(p).not.toHaveProperty("output_format");
   });
 
   it("keeps nano-banana output_format and image_input", () => {

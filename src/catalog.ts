@@ -830,7 +830,7 @@ export const CATALOG: readonly CatalogEntry[] = [
     // Compat provider is google-ai-studio not google (Invalid provider). Several Gemini 3.x
     // ids also fail keyless UB on /compat (Missing Authorization); env.AI.run injects credentials.
     id: "google/gemini-3.1-pro",
-    upstream: "google-ai-studio/gemini-3.1-pro-preview",
+    upstream: "google-ai-studio/gemini-3.1-pro",
     binding: true,
     displayName: "Gemini 3.1 Pro (Google)",
     modality: "chat",
@@ -940,19 +940,6 @@ export const CATALOG: readonly CatalogEntry[] = [
     maxOutputTokens: null,
     price: null,
     ...verifiedMediaPrice(33_603, "request", "gateway log"),
-  },
-  {
-    id: "google/imagen-4",
-    upstream: "google/imagen-4",
-    displayName: "Imagen 4 (Google)",
-    modality: "image",
-    billing: "unified-billing",
-    tier: "premium",
-    streaming: false,
-    maxOutputTokens: null,
-    price: null,
-    unitPrice: { microUsdPerUnit: 40000, unit: "request", pricedAt: PRICED_AT_UNIT },
-    publishedRates: [{ unit: "per image", usdPerUnit: 0.04 }],
   },
   {
     id: "openai/gpt-image-1.5",
@@ -1524,7 +1511,7 @@ export function isUsableUnitPrice(
  * - `image-input`: accepts a reference image for i2i / edit / multi-ref
  *   A large share of the catalog is dual-mode (t2i + refs). Flux 2 multi-ref,
  *   nano-banana, gpt-image, and Grok Imagine Image are the main i2i paths;
- *   pure t2i (Flux-1 schnell, SDXL, Seedream, Recraft, Imagen, Leonardo) omit this.
+ *   pure t2i (Flux-1 schnell, SDXL, Seedream, Recraft, Leonardo) omit this.
  * - `image-input-required`: must pass image (none on image modality today)
  *
  * Video:
