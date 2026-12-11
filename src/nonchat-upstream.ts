@@ -491,11 +491,6 @@ export function buildImageParams(
     return { prompt, width: 1024, height: 1024, steps: 25 };
   }
   // Unified Billing providers (mirror prism proxied-image-params + CF image_input shapes)
-  // Imagen-4 schema is NOT nano-banana: prompt + aspect_ratio (+ person_generation).
-  // output_format is additionalProperties:false → CF 7003 User Input Error (matrix smoke).
-  if (modelId === "google/imagen-4" || modelId.startsWith("google/imagen")) {
-    return { prompt, aspect_ratio: "1:1" };
-  }
   if (modelId.startsWith("google/")) {
     const body: Record<string, unknown> = { prompt, output_format: "png" };
     // nano-banana family: image_input[] for reference images
