@@ -27,6 +27,7 @@ export type ErrorCode =
   | "rate_limited"
   | "quota_exhausted"
   | "unmetered_limit"
+  | "signup_closed"
   | "not_implemented"
   | "upstream_error"
   | "upstream_timeout"
@@ -75,6 +76,9 @@ const STATUS_BY_CODE: Record<ErrorCode, number> = {
   // at the next UTC midnight (retry-after says when). Distinct from rate_limited so a client does not
   // retry on a short timer.
   unmetered_limit: 429,
+  // Signup is off or a launch gate for the door is not met (docs/CONTRACT.md, "Launch gates"). Temporal:
+  // the client retries later. 503 and not 403, because the caller did nothing wrong.
+  signup_closed: 503,
   not_implemented: 501,
   upstream_error: 502,
   upstream_timeout: 504,

@@ -73,11 +73,12 @@ export interface Caller {
  *   unauthenticated  no or malformed bearer, or no matching key. Retry with a correct credential.
  *   revoked          the key existed and was killed. TERMINAL: delete the stored key, re-enroll.
  *   suspended        the account is switched off. The key is fine; the account is not.
+ *   closed           the account was closed by POST /v1/signup/close. Final.
  *   misconfigured    the key resolves but its account or plan does not exist. That is OUR bug, and it
  *                    answers 503, not 401: telling a caller "you are not authenticated" when the real
  *                    problem is a dangling foreign key sends them chasing a credential that is correct.
  */
-export type ResolveFailure = "unauthenticated" | "revoked" | "suspended" | "misconfigured";
+export type ResolveFailure = "unauthenticated" | "revoked" | "suspended" | "closed" | "misconfigured";
 
 export type ResolveResult =
   | { ok: true; caller: Caller }
@@ -116,6 +117,8 @@ export async function resolveClient(
     };
   }
   if (account.suspended_at) return { ok: false, failure: "suspended" };
+  // A closed account refuses every route, even if a key somehow survived the close (migration 0014).
+  if (account.closed_at) return { ok: false, failure: "closed" };
 
   const plan = await store.getPlan(account.plan_id);
   if (!plan) {

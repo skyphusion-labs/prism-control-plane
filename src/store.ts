@@ -41,6 +41,54 @@ export interface AccountRow {
   credit_micro_usd: number;
   /** Total metered spend recorded, ever. Monotonic. */
   spent_micro_usd: number;
+  /** The signup door: 'ios', 'android' or 'web'. Null for an operator-made account. Migration 0014. */
+  door: string | null;
+  /** Set when the account is closed. A closed account refuses every route. Migration 0014. */
+  closed_at: string | null;
+}
+
+/** One signup subject (a keyed hash, never the subject). Migration 0014. */
+export interface SignupSubjectRow {
+  provider: string;
+  subject_hash: string;
+  /** The HMAC key version that made `subject_hash`. */
+  hmac_version: string;
+  door: string;
+  /** Null once the account is closed: the tombstone state. */
+  account_id: string | null;
+  /** 0 or 1. */
+  trial_granted: number;
+  trial_reason: string | null;
+  created_at: string;
+  closed_on: string | null;
+}
+
+/** The playground credential, `pcs_<id>_<secret>`. Only the SHA-256 of the secret is stored. */
+export interface SignupCredentialRow {
+  id: string;
+  secret_hash: string;
+  door: string;
+  label: string | null;
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+/** The trial grant a signup batch writes. */
+export interface SignupTrialGrant {
+  grant_id: string;
+  micro_usd: number;
+  /** `trial:<subject hash>`. credit_grants enforces it unique, so retries grant at most once. */
+  idempotency_key: string;
+}
+
+/** One scope of a daily budget claim. A null cap means "count only". */
+export interface SignupBudgetClaim {
+  scope: string;
+  micro_usd: number;
+  max_micro_usd: number | null;
+  grants: number;
+  max_grants: number | null;
 }
 
 /**
@@ -455,6 +503,67 @@ export interface ControlPlaneStore {
 
   /** Cheap probe for GET /health/deep. Resolves when the schema this code expects is present. */
   probeSchema(): Promise<void>;
+
+  // ---- web signup door (#135, #160) ----
+
+  /** The subject row whose hash is any of `hashes` (one per live HMAC key version), or null. */
+  getSignupSubject(provider: string, hashes: string[]): Promise<SignupSubjectRow | null>;
+  /**
+   * First signup for a subject: the account, the subject row, the client and (when `trial` is set) the
+   * trial grant, in ONE atomic batch. The account's credit is the trial amount, or 0. MUST throw when the
+   * subject row already exists, so two concurrent first signups for one subject cannot both create an
+   * account; the loser re-reads and takes the repeat path.
+   */
+  createSignupAccount(args: {
+    account_id: string;
+    plan_id: string;
+    door: string;
+    client: NewClient;
+    subject: { provider: string; subject_hash: string; hmac_version: string; trial_reason: string | null };
+    trial: SignupTrialGrant | null;
+  }): Promise<void>;
+  /**
+   * Repeat signup: a new client for an existing account, in ONE atomic batch. `revoke_others` revokes every
+   * other live key of the account in the same batch (D9). A `trial` is the Later grant, and marks the
+   * subject row. Without a trial, `trial_reason` is written back to the row when it has no trial.
+   */
+  addSignupKey(args: {
+    account_id: string;
+    provider: string;
+    subject_hash: string;
+    client: NewClient;
+    revoke_others: boolean;
+    trial: SignupTrialGrant | null;
+    trial_reason: string | null;
+  }): Promise<void>;
+  /**
+   * Close one account: revoke every key, set closed_at, null the account and client labels and platform,
+   * and unlink the subject row (account_id null, closed_on = `day`). Returns true when THIS call closed it,
+   * false when the subject was already unlinked.
+   */
+  closeSignupAccount(args: {
+    provider: string;
+    subject_hash: string;
+    account_id: string;
+    day: string;
+  }): Promise<boolean>;
+
+  getSignupCredential(id: string): Promise<SignupCredentialRow | null>;
+  listSignupCredentials(): Promise<SignupCredentialRow[]>;
+  createSignupCredential(args: { id: string; secret_hash: string; label: string | null }): Promise<void>;
+  /** Idempotent. Returns true when THIS call revoked a live credential. */
+  revokeSignupCredential(id: string): Promise<boolean>;
+  /** Best-effort last-used stamp. A failure must never fail the request. */
+  touchSignupCredential(id: string): Promise<void>;
+
+  /** Budget rows for one UTC day. A scope with no row has spent nothing. */
+  readSignupBudget(day: string, scopes: string[]): Promise<Record<string, { micro_usd: number; grants: number }>>;
+  /**
+   * Claim a day's budget across scopes. ATOMIC per scope: each claim is one conditional write that adds
+   * only if the result stays at or under its caps. If any scope refuses, the scopes that were written are
+   * given back and the refused scope is named. A claim that can not be written is a refusal.
+   */
+  claimSignupBudget(day: string, claims: SignupBudgetClaim[]): Promise<{ ok: true } | { ok: false; scope: string }>;
 
   // ---- async long-run jobs (video / music poll) ----
 

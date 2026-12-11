@@ -31,6 +31,10 @@ import type {
   PlanRow,
   RateBucket,
   ReconcileStateRow,
+  SignupBudgetClaim,
+  SignupCredentialRow,
+  SignupSubjectRow,
+  SignupTrialGrant,
   UsageAdjustmentRow,
   UsageEvent,
   UserTokenRow,
@@ -78,6 +82,13 @@ export class FakeStore implements ControlPlaneStore {
   /** Set to make the next recordUsage throw, exercising the ledger-write-failure path. */
   failNextRecordUsage = false;
   probeFails = false;
+  /** Web signup door (#135, #160), keyed `provider|subject_hash`. */
+  signupSubjects = new Map<string, SignupSubjectRow>();
+  signupCredentials = new Map<string, SignupCredentialRow>();
+  /** Daily budget rows, keyed `day|scope`. */
+  signupBudget = new Map<string, { micro_usd: number; grants: number }>();
+  /** Set to make the next signup batch throw, exercising the "nothing was written" path. */
+  failNextSignupBatch = false;
 
   constructor(options: FakeStoreOptions = {}) {
     this.nowSeconds = options.nowSeconds ?? 1_785_900_000;
@@ -124,6 +135,8 @@ export class FakeStore implements ControlPlaneStore {
       unmetered_reset_at: null,
       credit_micro_usd: args.credit_micro_usd,
       spent_micro_usd: 0,
+      door: null,
+      closed_at: null,
     };
     this.accounts.set(row.id, row);
     this.grants.set(args.grant_idempotency_key, {
@@ -509,6 +522,184 @@ export class FakeStore implements ControlPlaneStore {
 
   async probeSchema() {
     if (this.probeFails) throw new Error("simulated schema probe failure");
+  }
+
+  // ---- web signup door (#135, #160) ----
+
+  async getSignupSubject(provider: string, hashes: string[]) {
+    for (const hash of hashes) {
+      const row = this.signupSubjects.get(`${provider}|${hash}`);
+      if (row) return { ...row };
+    }
+    return null;
+  }
+
+  async createSignupAccount(args: {
+    account_id: string;
+    plan_id: string;
+    door: string;
+    client: NewClient;
+    subject: { provider: string; subject_hash: string; hmac_version: string; trial_reason: string | null };
+    trial: SignupTrialGrant | null;
+  }) {
+    if (this.failNextSignupBatch) {
+      this.failNextSignupBatch = false;
+      throw new Error("simulated signup batch failure");
+    }
+    const key = `${args.subject.provider}|${args.subject.subject_hash}`;
+    // The D1 batch is atomic: a duplicate subject row writes NOTHING, not even the account.
+    if (this.signupSubjects.has(key)) throw new Error("UNIQUE constraint failed: signup_subjects");
+    if (args.trial && this.grants.has(args.trial.idempotency_key)) {
+      throw new Error("UNIQUE constraint failed: credit_grants.idempotency_key");
+    }
+    this.accounts.set(args.account_id, {
+      id: args.account_id,
+      plan_id: args.plan_id,
+      label: null,
+      created_at: this.iso(),
+      suspended_at: null,
+      suspended_reason: null,
+      unmetered_reset_at: null,
+      credit_micro_usd: args.trial?.micro_usd ?? 0,
+      spent_micro_usd: 0,
+      door: args.door,
+      closed_at: null,
+    });
+    if (args.trial) {
+      this.grants.set(args.trial.idempotency_key, { account_id: args.account_id, micro_usd: args.trial.micro_usd });
+    }
+    await this.createClient(args.client);
+    this.signupSubjects.set(key, {
+      provider: args.subject.provider,
+      subject_hash: args.subject.subject_hash,
+      hmac_version: args.subject.hmac_version,
+      door: args.door,
+      account_id: args.account_id,
+      trial_granted: args.trial ? 1 : 0,
+      trial_reason: args.trial ? null : args.subject.trial_reason,
+      created_at: this.iso(),
+      closed_on: null,
+    });
+  }
+
+  async addSignupKey(args: {
+    account_id: string;
+    provider: string;
+    subject_hash: string;
+    client: NewClient;
+    revoke_others: boolean;
+    trial: SignupTrialGrant | null;
+    trial_reason: string | null;
+  }) {
+    if (this.failNextSignupBatch) {
+      this.failNextSignupBatch = false;
+      throw new Error("simulated signup batch failure");
+    }
+    if (args.trial && this.grants.has(args.trial.idempotency_key)) {
+      throw new Error("UNIQUE constraint failed: credit_grants.idempotency_key");
+    }
+    await this.createClient(args.client);
+    if (args.revoke_others) {
+      for (const c of this.clients.values()) {
+        if (c.account_id === args.account_id && c.id !== args.client.id && !c.revoked_at) c.revoked_at = this.iso();
+      }
+    }
+    const subject = this.signupSubjects.get(`${args.provider}|${args.subject_hash}`);
+    if (args.trial) {
+      this.grants.set(args.trial.idempotency_key, { account_id: args.account_id, micro_usd: args.trial.micro_usd });
+      const account = this.accounts.get(args.account_id);
+      if (account) account.credit_micro_usd += args.trial.micro_usd;
+      if (subject) {
+        subject.trial_granted = 1;
+        subject.trial_reason = null;
+      }
+    } else if (subject && !subject.trial_granted) {
+      subject.trial_reason = args.trial_reason;
+    }
+  }
+
+  async closeSignupAccount(args: { provider: string; subject_hash: string; account_id: string; day: string }) {
+    const account = this.accounts.get(args.account_id);
+    if (account && !account.closed_at) {
+      account.closed_at = this.iso();
+      account.label = null;
+    }
+    for (const c of this.clients.values()) {
+      if (c.account_id !== args.account_id) continue;
+      if (!c.revoked_at) c.revoked_at = this.iso();
+      c.label = null;
+      c.platform = null;
+    }
+    const subject = this.signupSubjects.get(`${args.provider}|${args.subject_hash}`);
+    if (!subject || subject.account_id !== args.account_id) return false;
+    subject.account_id = null;
+    subject.closed_on = args.day;
+    return true;
+  }
+
+  async getSignupCredential(id: string) {
+    const row = this.signupCredentials.get(id);
+    return row ? { ...row } : null;
+  }
+
+  async listSignupCredentials() {
+    return [...this.signupCredentials.values()].map((r) => ({ ...r }));
+  }
+
+  async createSignupCredential(args: { id: string; secret_hash: string; label: string | null }) {
+    this.signupCredentials.set(args.id, {
+      id: args.id,
+      secret_hash: args.secret_hash,
+      door: "web",
+      label: args.label,
+      created_at: this.iso(),
+      last_used_at: null,
+      revoked_at: null,
+    });
+  }
+
+  async revokeSignupCredential(id: string) {
+    const row = this.signupCredentials.get(id);
+    if (!row || row.revoked_at) return false;
+    row.revoked_at = this.iso();
+    return true;
+  }
+
+  async touchSignupCredential(id: string) {
+    const row = this.signupCredentials.get(id);
+    if (row) row.last_used_at = this.iso();
+  }
+
+  async readSignupBudget(day: string, scopes: string[]) {
+    const out: Record<string, { micro_usd: number; grants: number }> = {};
+    for (const scope of scopes) {
+      const row = this.signupBudget.get(`${day}|${scope}`);
+      if (row) out[scope] = { ...row };
+    }
+    return out;
+  }
+
+  async claimSignupBudget(day: string, claims: SignupBudgetClaim[]) {
+    const taken: SignupBudgetClaim[] = [];
+    for (const c of claims) {
+      const key = `${day}|${c.scope}`;
+      const row = this.signupBudget.get(key) ?? { micro_usd: 0, grants: 0 };
+      const fitsMicro = c.max_micro_usd === null || row.micro_usd + c.micro_usd <= c.max_micro_usd;
+      const fitsGrants = c.max_grants === null || row.grants + c.grants <= c.max_grants;
+      if (!fitsMicro || !fitsGrants) {
+        for (const t of taken) {
+          const r = this.signupBudget.get(`${day}|${t.scope}`);
+          if (r) {
+            r.micro_usd -= t.micro_usd;
+            r.grants -= t.grants;
+          }
+        }
+        return { ok: false as const, scope: c.scope };
+      }
+      this.signupBudget.set(key, { micro_usd: row.micro_usd + c.micro_usd, grants: row.grants + c.grants });
+      taken.push(c);
+    }
+    return { ok: true as const };
   }
 
   async claimInflightSlot(c: InflightClaim) {

@@ -656,13 +656,17 @@ does not get to invent. Status updated 2026-08-05.
    collapse the commercial proxy onto the play hostname without a new ruling.
 
 
-## Self-signup (design, not yet built)
+## Self-signup (the `web` door is built and ships closed; the rest is design)
 
-**Status: design.** Nothing in this section exists in code. It is the contract the build issues
-write to: skyphusion-labs/prism-control-plane#135 (signup endpoint), #136 (App Attest and Play
-Integrity), #137 (SKU grants), skyphusion-labs/prism#263 (playground signup). `docs/openapi.yaml`
-gains these routes in the PR that builds them, not before. Until then the rule above stays true:
-there is no anonymous self-signup on this plane, and the only way to an account is an operator.
+**Status.** The `web` door is built (skyphusion-labs/prism-control-plane#135 and #160): `POST
+/v1/signup` with `provider: "playground"`, `POST /v1/signup/close`, and the `pcs_` playground
+credential. It ships CLOSED: `SIGNUP_ENABLED` is off and every number is 0. The Apple and Google ID
+token doors, App Attest and Play Integrity (#136) and SKU grants (#137) are design only, and their
+routes answer `501`. `docs/openapi.yaml` declares `POST /v1/signup`, `POST /v1/signup/close`, and
+`POST /v1/signup/challenge` (which only answers `501`). The rule above stays true for the mobile
+doors: there is no anonymous self-signup for them, and the only way to an account is an operator.
+The playground side is skyphusion-labs/prism#263 (signup) and skyphusion-labs/prism#281 (the
+credential, close and key storage).
 
 Source of requirements: `docs/threat-model-prism-e1.md` (skyphusion-labs/prism-control-plane#142)
 and the 22-control list on skyphusion-labs/prism#256. The table at the end of this section maps
@@ -1090,7 +1094,9 @@ in "Data kept". Config is by deploy setting, and every value has a safe default 
 | in-flight cap | **1**. Per plan, not per deployment: `plans.max_in_flight` overrides `MAX_IN_FLIGHT_PER_ACCOUNT` when set. |
 | model entitlement | A model is entitled only when its worst-case cost for one request at the plan's caps is at most the account's trial amount. A model above that is absent from `GET /v1/models`. |
 
-**Trial credit is its own grant kind.** It is not prepaid credit.
+**Trial credit is its own grant kind.** It is not prepaid credit. The `web` door grants no trial in
+the tree that ships with the `web` door: the three controls the trial grant gate needs do not exist
+yet (see "Launch gates"), so every `web` signup answers `trial.granted: false`.
 
 - `credit_grants` gains a `kind` (`purchase`, `operator`, `trial`) and an `expires_at` (set for
   `trial`). The trial grant's `idempotency_key` is `trial:<subject hash>`.
@@ -1281,6 +1287,41 @@ For the `web` door only.
   set prices and grant credit).
 - It carries its own per-hour limit and its own daily grant cap, and counts in the `web` door
   budget. An operator mints and revokes it.
+- **Settings** (deploy settings, all closed when unset or invalid; `SIGNUP_HMAC_SECRETS` is a Worker
+  secret and the rest are plain vars):
+
+  | Setting | Meaning | Default |
+  | --- | --- | --- |
+  | `SIGNUP_ENABLED` | Launch gate 1. Only the literal `true` opens. | off |
+  | `SIGNUP_HMAC_SECRETS` | Versioned subject hash keys. A secret, never a var. | none (closed) |
+  | `SIGNUP_GLOBAL_PER_MINUTE` | Signups a minute, all callers | 0 (closed) |
+  | `SIGNUP_WEB_CREDENTIAL_PER_HOUR` | Signups an hour, per credential | 0 (closed) |
+  | `SIGNUP_WEB_CREDENTIAL_DAILY_GRANTS` | Trial grants a UTC day, per credential | 0 (none) |
+  | `SIGNUP_WEB_CLOSE_PER_HOUR` | Closes an hour, per credential | 30 |
+  | `TRIAL_CREDIT_MICRO_USD_WEB` | Trial amount, `web` door | 0 (no trial) |
+  | `TRIAL_BUDGET_MICRO_USD_WEB` | Daily trial budget, `web` door | 0 (none) |
+  | `TRIAL_BUDGET_MICRO_USD_TOTAL` | Daily trial budget, all doors | 0 (none) |
+  | `TRIAL_EXPIRY_DAYS` | Life of a trial grant | 30 |
+
+- **Mint.** `POST /admin/signup-credentials` with the operator token and an optional `{ "label":
+  "..." }`. The `201` response carries `{ "id", "key": "pcs_<id>_<secret>", "door": "web", "label" }`.
+  The `key` is in that response and nowhere else, and only its SHA-256 is stored. Give it to the
+  playground as a Worker secret and to escrow, never to a `[vars]` block or a log.
+- **List.** `GET /admin/signup-credentials` shows `id`, `label`, `created_at`, `last_used_at` and
+  `revoked_at`. It never shows a secret or its hash. `last_used_at` is how an operator sees that the
+  old credential is idle before revoking it.
+- **Revoke.** `POST /admin/signup-credentials/{id}/revoke`. Idempotent; `revoked` says whether this
+  call did it. A revoked credential answers `401 unauthenticated` on both routes.
+- **Rotate.** Two credentials may be active at once, so rotation is mint, deploy the new one to
+  the playground, then revoke the old one.
+- **What it can not do.** Every other route refuses it: the client routes treat it as a malformed
+  bearer (`401 unauthenticated`), and the operator surface answers `401`, or `503` when no operator
+  token is set. A `pcp_` client key and the operator token are refused on the two signup routes.
+  `tests/signup.test.ts` has one test for each route.
+- **When it hits its limit.** The first refusal in a window writes one log line with counts only
+  (`signup.credential_limit` for the hourly limit, `signup.credential_cap` for the daily grant
+  cap). The line holds the credential id (not secret), the kind and the limit. It holds no key, no
+  subject and no address.
 - **One account per playground user.** The plane enforces it on `(playground, user id)`. The
   playground is not trusted to.
 - The playground stores each user's `pcp_` key encrypted, with a key held as a Worker secret, and

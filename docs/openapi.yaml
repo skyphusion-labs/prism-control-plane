@@ -28,6 +28,7 @@ servers:
 tags:
   - name: health
   - name: enrollment
+  - name: signup
   - name: account
   - name: inference
 
@@ -126,6 +127,176 @@ paths:
               schema: { $ref: "#/components/schemas/ErrorEnvelope" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/signup:
+    post:
+      tags: [signup]
+      summary: Self-signup, `web` door only (the playground Worker, server to server)
+      description: >-
+        Creates an account and a `pcp_` key for one playground user, or mints a NEW key for an existing
+        account (a repeat signup revokes every other key of that account). Auth is a `pcs_` credential
+        in the bearer, minted by an operator. A `pcp_` key and the operator token are refused. The
+        `apple` and `google` doors and the challenge route are not built and answer `501`. The check
+        order is in docs/CONTRACT.md, "Order of checks, `web` door". A closed door answers
+        `503 signup_closed` with a credential and without one. A signup with `trial.granted: false`
+        still succeeds and returns a usable key.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, subject]
+              additionalProperties: false
+              properties:
+                provider:
+                  type: string
+                  enum: [playground, apple, google]
+                  description: Only `playground` is built. `apple` and `google` answer 501.
+                subject:
+                  type: string
+                  pattern: "^usr_[0-9a-f]{24}$"
+                  description: The playground's immutable user id.
+                platform:
+                  type: string
+                  enum: [web]
+      responses:
+        "201":
+          description: Account created, or a new key minted for the existing account.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [account, client_id, key, trial]
+                properties:
+                  account:
+                    type: object
+                    required: [id, plan_id, door, created, status]
+                    properties:
+                      id: { type: string }
+                      plan_id: { type: string }
+                      door: { type: string, enum: [web] }
+                      created: { type: boolean, description: "False on a repeat signup." }
+                      status: { type: string, enum: [active] }
+                  client_id: { type: string }
+                  key:
+                    type: string
+                    description: The bearer key. Shown once. The playground stores it encrypted.
+                  trial:
+                    type: object
+                    required: [granted]
+                    properties:
+                      granted: { type: boolean }
+                      micro_usd: { type: integer }
+                      expires_at: { type: string, format: date-time }
+                      reason:
+                        type: string
+                        description: >-
+                          Present when `granted` is false. One of trials_paused, budget_exhausted,
+                          subject_already_used. Treat an unknown reason as "no credit".
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401":
+          description: No valid `pcs_` credential. Code `unauthenticated`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: The subject's account is closed or suspended. Code `forbidden`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "413":
+          description: Body over 4 KiB. Code `payload_too_large`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "501":
+          description: >-
+            `provider` is `apple` or `google`; those doors are not built. Code `not_implemented`.
+            Nothing was written.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "503":
+          description: >-
+            Signup is closed or a launch gate for the door is not met (code `signup_closed`), or a
+            dependency is down (code `unavailable`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+
+  /v1/signup/close:
+    post:
+      tags: [signup]
+      summary: Close the account of one playground user (`web` door only)
+      description: >-
+        Auth is a `pcs_` credential. NOT behind the signup launch gates: deletion works on a closed
+        door. Idempotent: an account that is already closed answers 200 with `already_closed: true`.
+        Revokes every key, closes the account, and forfeits its credit. An unknown subject answers 404.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject]
+              additionalProperties: false
+              properties:
+                subject:
+                  type: string
+                  pattern: "^usr_[0-9a-f]{24}$"
+      responses:
+        "200":
+          description: The account is closed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [closed, already_closed]
+                properties:
+                  closed: { type: boolean }
+                  already_closed: { type: boolean }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401":
+          description: No valid `pcs_` credential. Code `unauthenticated`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "403":
+          description: The matching account is not a `web` account. Code `forbidden`. Nothing was changed.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "404":
+          description: No `web` account has that subject. Code `not_found`. The caller stops retrying.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "413":
+          description: Body over 4 KiB. Code `payload_too_large`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+
+  /v1/signup/challenge:
+    post:
+      tags: [signup]
+      summary: Signup nonce for the mobile doors (not built)
+      description: >-
+        Always answers `501 not_implemented`. The nonce is for the Apple and Google doors, which are
+        built in skyphusion-labs/prism-control-plane#136. Nothing is written and nothing is checked.
+      security: []
+      responses:
+        "501":
+          description: The mobile doors are not built. Code `not_implemented`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ErrorEnvelope" }
 
   /v1/me:
     get:
@@ -681,6 +852,7 @@ components:
                 - payload_too_large
                 - rate_limited
                 - unmetered_limit
+                - signup_closed
                 - quota_exhausted
                 - model_unpriced
                 - model_unsupported

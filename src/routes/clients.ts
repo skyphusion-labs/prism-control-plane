@@ -102,6 +102,9 @@ export async function handleEnroll(ctx: Ctx, request: Request): Promise<Response
   if (account.suspended_at) {
     return errorResponse(ctx.requestId, "forbidden", "That account is suspended.");
   }
+  if (account.closed_at) {
+    return errorResponse(ctx.requestId, "forbidden", "That account is closed.");
+  }
 
   // THE TOKEN IS ALREADY BURNED at this point, and a failure below leaves it burned. That is the correct
   // direction: a replayable enrollment token is a credential anyone who saw it once can reuse, whereas a

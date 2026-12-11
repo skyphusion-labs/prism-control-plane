@@ -10,6 +10,7 @@ import type { NonChatRunner } from "../nonchat-upstream";
 import type { Caller, ResolveFailure } from "../auth";
 import { resolveClient } from "../auth";
 import type { InflightHold } from "../inflight";
+import type { TrialCapabilities } from "../signup-gates";
 import type { ControlPlaneStore } from "../store";
 import type { UpstreamCredentialSource } from "../token-minter";
 
@@ -54,6 +55,11 @@ export interface Ctx {
    * releases it when the handler returns, unless a handler took it (a stream, a voice session).
    */
   inflight?: InflightHold | null;
+  /**
+   * What this tree can do about a trial grant (src/signup-gates.ts). Wiring never sets it, so production
+   * always reads TRIAL_CAPABILITIES. A test sets it to watch the trial grant gate pass.
+   */
+  trialCapabilities?: TrialCapabilities;
 }
 
 /**
@@ -83,6 +89,8 @@ export function authFailureResponse(
       );
     case "suspended":
       return errorResponse(requestId, "forbidden", "This account is suspended.");
+    case "closed":
+      return errorResponse(requestId, "forbidden", "This account is closed.");
     case "misconfigured":
       // 503, NOT 401. The credential is fine; our data is not. Telling the caller they are
       // unauthenticated would send them chasing a key that is already correct.
