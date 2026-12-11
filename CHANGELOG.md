@@ -1,5 +1,50 @@
 # Changelog
 
+## [1.5.0] - 2026-12-11
+
+The web signup door and the `pcs_` playground credential. The door ships CLOSED: `SIGNUP_ENABLED` is off and every number is 0, so `POST /v1/signup` answers `503 signup_closed` on a deploy with the defaults. One migration, new vars, one new secret (not needed while closed).
+
+### Added
+
+- **Web signup door (skyphusion-labs/prism-control-plane#135, PR skyphusion-labs/prism-control-plane#177).**
+  `POST /v1/signup` with `provider: "playground"` and a `pcs_` bearer creates an account and returns a `pcp_` key. A repeat signup returns a new key for the same account and revokes every other key. `POST /v1/signup/close` is idempotent and works on a closed door. `POST /v1/signup/challenge` and the `apple` and `google` providers answer `501` before any write. A trial is granted only when the trial plan, admission holds and grant expiry exist (they do not yet, so no trial is granted); `/health/deep` names the unmet condition under `launch_gates.signup`. A missing `trial` plan closes the door with `503 signup_closed`.
+- **The `pcs_` playground credential (skyphusion-labs/prism-control-plane#160).** Minted and revoked on the operator surface (`POST /admin/signup-credentials`, `GET`, `POST /admin/signup-credentials/{id}/revoke`). Only its SHA-256 is stored; constant-time compare; two may be active for rotation; `last_used_at`; refused on every other route.
+- `docs/CONTRACT.md` "Self-signup" amended for the web door (threat model skyphusion-labs/prism#251 comment 7613272175, D1, D4, D5, D6, D9, D10). `docs/openapi.yaml` declares the three routes.
+
+### Fixed
+
+- **Catalog (skyphusion-labs/prism#292, PR skyphusion-labs/prism-control-plane#176).** Drops the retired `google/imagen-4`. `google/gemini-3.1-pro` now calls the GA upstream `gemini-3.1-pro` instead of `gemini-3.1-pro-preview`, at the same rate.
+
+### Deployer steps (in this order)
+
+1. Apply the migration BEFORE the code deploys (`/health/deep` probes the new tables). The tag-gated `deploy.yml` does this for you; a hand deploy runs:
+
+   ```bash
+   npx wrangler d1 migrations apply prism-control-plane --remote
+   ```
+
+   `migrations/0014_web_signup_door.sql` adds `accounts.door`, `accounts.closed_at`, and the tables `signup_subjects`, `signup_credentials`, `signup_budget`.
+2. Vars. Unset reads as closed; to state it, add:
+
+   ```toml
+   SIGNUP_ENABLED = "false"
+   SIGNUP_GLOBAL_PER_MINUTE = "0"
+   SIGNUP_WEB_CREDENTIAL_PER_HOUR = "0"
+   SIGNUP_WEB_CREDENTIAL_DAILY_GRANTS = "0"
+   SIGNUP_WEB_CLOSE_PER_HOUR = "30"
+   TRIAL_CREDIT_MICRO_USD_WEB = "0"
+   TRIAL_BUDGET_MICRO_USD_WEB = "0"
+   TRIAL_BUDGET_MICRO_USD_TOTAL = "0"
+   ```
+3. Secret, only when you open the door: `npx wrangler secret put SIGNUP_HMAC_SECRETS` with `v1:<32+ chars of [A-Za-z0-9_-]>`. HMAC rotation is not finished (skyphusion-labs/prism-control-plane#178); do not rotate it yet.
+4. Opening the door also needs a `trial` plan row and the operator numbers; the hosted plane stays closed in this release.
+
+### Code
+
+- `docs/CONTRACT.md`, `docs/openapi.yaml`, `migrations/0014_web_signup_door.sql`, `src/auth.ts`, `src/env.ts`, `src/http.ts`, `src/index.ts`, `src/routes/admin.ts`, `src/routes/clients.ts`, `src/routes/health.ts`, `src/routes/shared.ts`, `src/routes/signup.ts`, `src/signup-credential.ts`, `src/signup-gates.ts`, `src/signup-subject.ts`, `src/store-d1.ts`, `src/store.ts`, `wrangler.example.toml`, `tests-integration/signup-d1.test.ts`, `tests/fake-store.ts`, `tests/signup.test.ts` (#177)
+- `src/catalog.ts`, `src/nonchat-upstream.ts`, `tests/image-params.test.ts` (#176)
+- `package.json` and `package-lock.json` 1.4.2 -> 1.5.0; `src/version.ts` VERSION.
+
 ## [1.4.2] - 2026-12-10
 
 Media pricing now covers verified provider cost. No migration, no new binding.
