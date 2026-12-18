@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
+    types: [checks_requested]
 
 # Public repo: GitHub-hosted only (fork-safe). Never fleet self-hosted.
 permissions:
